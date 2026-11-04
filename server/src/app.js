@@ -6,11 +6,13 @@ const path = require('node:path');
 const { openDb } = require('./db');
 const A = require('./auth');
 const L = require('./listings');
+const P = require('./posts');
 
 const COOKIE = 'rai_session';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_BODY = 32 * 1024;
 const MAX_IMAGE_BODY = 8 * 1024 * 1024; // base64 full image + thumbnail
+const MAX_POST_BODY = 1024 * 1024;      // caption + small JPEG
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 
 const PAGE_CSP = "default-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; " +
@@ -21,6 +23,7 @@ const PUBLIC_FILES = {
   '/login': { file: 'login.html', type: 'text/html; charset=utf-8', guestOnly: true },
   '/signup': { file: 'signup.html', type: 'text/html; charset=utf-8', guestOnly: true },
   '/listings': { file: 'app.html', type: 'text/html; charset=utf-8', auth: true },
+  '/calendar': { file: 'app.html', type: 'text/html; charset=utf-8', auth: true },
   '/auth.css': { file: 'auth.css', type: 'text/css; charset=utf-8' },
   '/auth.js': { file: 'auth.js', type: 'text/javascript; charset=utf-8' },
   '/app.css': { file: 'app.css', type: 'text/css; charset=utf-8' },
@@ -222,6 +225,31 @@ function createApp(opts = {}) {
     sendImage(res, thumb ? 'image/jpeg' : img.mime, thumb ? img.thumb : img.data);
   }
 
+  async function postsRoute(req, res, user, postId, url) {
+    const m = req.method;
+    if (postId === null) {
+      if (m === 'GET') {
+        const num = k => { const v = Number(url.searchParams.get(k)); return url.searchParams.has(k) && Number.isFinite(v) ? v : undefined; };
+        return json(res, 200, { posts: db.listPosts(user.id, num('from'), num('to')) });
+      }
+      const { value, errors } = P.validatePost(await readJson(req, MAX_POST_BODY), { creating: true });
+      if (Object.keys(errors).length) return json(res, 400, { error: Object.values(errors)[0], fields: errors });
+      if (value.listing_id !== null && value.listing_id !== undefined) {
+        const l = db.getListing(value.listing_id, user.id);
+        if (!l) return json(res, 404, { error: 'Listing not found.' });
+        if (!value.property_id) value.property_id = l.property_id;
+        if (!value.address) value.address = l.address;
+      }
+      return json(res, 201, { post: db.createPost(user.id, value) });
+    }
+    if (!db.getPost(postId, user.id)) return json(res, 404, { error: 'Post not found.' });
+    if (m === 'GET') return json(res, 200, { post: db.getPost(postId, user.id) });
+    if (m === 'DELETE') { db.deletePost(postId, user.id); return json(res, 200, { ok: true }); }
+    const { value, errors } = P.validatePost(await readJson(req));
+    if (Object.keys(errors).length) return json(res, 400, { error: Object.values(errors)[0], fields: errors });
+    json(res, 200, { post: db.updatePost(postId, user.id, value) });
+  }
+
   /* [method list, pattern, handler(req, res, user, params, url)] for signed-in routes. */
   const AUTHED = [
     [['GET'], /^\/api\/me$/, (req, res, u) => json(res, 200, { user: publicUser(u) })],
@@ -229,7 +257,13 @@ function createApp(opts = {}) {
     [['GET', 'POST'], /^\/api\/listings$/, (req, res, u) => listingsRoute(req, res, u, null)],
     [['GET', 'PATCH', 'DELETE'], /^\/api\/listings\/(\d{1,12})$/, (req, res, u, p) => listingsRoute(req, res, u, +p[1])],
     [['POST'], /^\/api\/listings\/(\d{1,12})\/images$/, (req, res, u, p, url) => imagesRoute(req, res, u, +p[1], null, url)],
-    [['GET', 'DELETE'], /^\/api\/listings\/(\d{1,12})\/images\/(\d{1,12})$/, (req, res, u, p, url) => imagesRoute(req, res, u, +p[1], +p[2], url)]
+    [['GET', 'DELETE'], /^\/api\/listings\/(\d{1,12})\/images\/(\d{1,12})$/, (req, res, u, p, url) => imagesRoute(req, res, u, +p[1], +p[2], url)],
+    [['GET', 'POST'], /^\/api\/posts$/, (req, res, u, p, url) => postsRoute(req, res, u, null, url)],
+    [['GET', 'PATCH', 'DELETE'], /^\/api\/posts\/(\d{1,12})$/, (req, res, u, p, url) => postsRoute(req, res, u, +p[1], url)],
+    [['GET'], /^\/api\/posts\/(\d{1,12})\/image$/, (req, res, u, p) => {
+      const img = db.postImage(+p[1], u.id);
+      return img ? sendImage(res, 'image/jpeg', img) : json(res, 404, { error: 'No picture for this post.' });
+    }]
   ];
 
   /* ---------- router ---------- */

@@ -404,21 +404,29 @@
     if (view[0]) select(view[0].id, 'property_id');
   };
 
-  let pendingDelete = null;
-  function confirmDelete(id) {
-    const l = byId(id); if (!l) return;
-    pendingDelete = id;
-    $('confirmText').textContent = `${l.property_id}${l.address ? ' · ' + l.address : ''} and its photos will be deleted. This can't be undone.`;
-    $('confirmDialog').showModal();
-    $('confirmNo').focus();
+  /* Shared confirm dialog: onYes runs after it closes; onCancel runs if dismissed. */
+  let confirmYes = null, confirmCancel = null;
+  function askConfirm(title, text, onYes, onCancel) {
+    confirmYes = onYes; confirmCancel = onCancel || null;
+    $('confirmTitle').textContent = title; $('confirmText').textContent = text;
+    $('confirmDialog').showModal(); $('confirmNo').focus();
   }
   $('confirmNo').onclick = () => $('confirmDialog').close();
   $('confirmDialog').addEventListener('close', () => {
-    if (pendingDelete !== null && active) paintActive(true);
-    pendingDelete = null;
+    const cb = confirmCancel; confirmYes = confirmCancel = null;
+    if (cb) cb();
   });
-  $('confirmYes').onclick = async () => {
-    const id = pendingDelete; pendingDelete = null; $('confirmDialog').close();
+  $('confirmYes').onclick = () => {
+    const fn = confirmYes; confirmCancel = null; $('confirmDialog').close();
+    if (fn) fn();
+  };
+
+  function confirmDelete(id) {
+    const l = byId(id); if (!l) return;
+    askConfirm('Delete listing?', `${l.property_id}${l.address ? ' · ' + l.address : ''} and its photos will be deleted. ` +
+      "Scheduled posts for it stay in the Calendar. This can't be undone.", () => deleteListing(id), () => { if (active) paintActive(true); });
+  }
+  async function deleteListing(id) {
     const idx = view.findIndex(l => l.id === id);
     setSaving(1);
     try {
@@ -576,9 +584,272 @@
   $('scrim').onclick = () => navOpen(false);
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('sidenav').classList.contains('open')) navOpen(false); });
 
+  /* ---------- calendar ---------- */
+  const DAY = 864e5;
+  const cal = { mode: 'month', cursor: startOfDay(new Date()), posts: [], loaded: false, openId: null, anchorKey: null };
+  try { const m = localStorage.getItem('rai.calMode'); if (['month', 'week', 'day'].includes(m)) cal.mode = m; } catch (e) {}
+
+  function startOfDay(d) { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; }
+  function addDays(d, n) { const x = new Date(d); x.setDate(x.getDate() + n); return x; } // DST-safe
+  function startOfWeek(d) { const x = startOfDay(d); return addDays(x, -((x.getDay() + 6) % 7)); } // Monday
+  const sameDay = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+  const fmt = (d, o) => d.toLocaleString('en-IE', o);
+  const timeOf = d => fmt(d, { hour: '2-digit', minute: '2-digit', hour12: false });
+  const postState = p => p.status === 'posted' ? 'posted' : p.scheduled_at < Date.now() ? 'due' : 'scheduled';
+  const STATE_LABEL = { posted: 'Posted', due: 'Due — not posted', scheduled: 'Scheduled' };
+  const postsOn = day => cal.posts.filter(p => sameDay(new Date(p.scheduled_at), day));
+
+  function calRange() {
+    if (cal.mode === 'day') return [cal.cursor, addDays(cal.cursor, 1)];
+    if (cal.mode === 'week') { const s = startOfWeek(cal.cursor); return [s, addDays(s, 7)]; }
+    const first = new Date(cal.cursor.getFullYear(), cal.cursor.getMonth(), 1);
+    const s = startOfWeek(first), last = new Date(first.getFullYear(), first.getMonth() + 1, 0);
+    return [s, addDays(startOfWeek(last), 7)];
+  }
+  function calTitle() {
+    const c = cal.cursor;
+    if (cal.mode === 'month') return fmt(c, { month: 'long', year: 'numeric' });
+    if (cal.mode === 'day') return fmt(c, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+    const s = startOfWeek(c), e = addDays(s, 6);
+    if (s.getMonth() === e.getMonth()) return `${s.getDate()} – ${fmt(e, { day: 'numeric', month: 'short', year: 'numeric' })}`;
+    if (s.getFullYear() === e.getFullYear()) return `${fmt(s, { day: 'numeric', month: 'short' })} – ${fmt(e, { day: 'numeric', month: 'short', year: 'numeric' })}`;
+    return `${fmt(s, { day: 'numeric', month: 'short', year: 'numeric' })} – ${fmt(e, { day: 'numeric', month: 'short', year: 'numeric' })}`;
+  }
+
+  async function loadPosts() {
+    try { cal.posts = (await api('GET', '/api/posts')).posts; cal.loaded = true; }
+    catch (err) { toast(err.message); }
+    renderCal();
+  }
+
+  function evButton(p, kind) {
+    const b = document.createElement('button'); b.type = 'button';
+    const st = postState(p), when = new Date(p.scheduled_at);
+    b.className = `ev ev-${kind} ${st}`; b.dataset.post = p.id;
+    if (cal.openId === p.id) b.classList.add('open');
+    b.setAttribute('aria-label', `${p.property_id || 'No ID'}, ${p.address || 'no address'}, ${fmt(when, { weekday: 'long', day: 'numeric', month: 'long' })} at ${timeOf(when)}, ${STATE_LABEL[st]}`);
+    const span = (cls, text) => { const x = document.createElement('span'); x.className = cls; x.textContent = text; return x; };
+    if (kind === 'chip') {
+      b.append(span('t', timeOf(when)), span('id', p.property_id || 'No ID'), span('addr-part', p.address ? ' · ' + p.address : ''));
+      b.title = `${timeOf(when)} · ${p.property_id || 'No ID'} · ${p.address}`;
+    } else {
+      const txt = document.createElement('span'); txt.className = 'txt';
+      const l1 = span('line', ''); l1.append(span('t', timeOf(when)), span('id', p.property_id || 'No ID'));
+      txt.append(l1, span('line addr', p.address || 'No address'));
+      if (kind === 'tall' && p.has_image) {
+        const im = document.createElement('img'); im.alt = ''; im.loading = 'lazy'; im.src = `/api/posts/${p.id}/image`;
+        b.append(im);
+      }
+      b.append(txt);
+    }
+    b.onclick = e => { e.stopPropagation(); openPop(p.id, b); };
+    return b;
+  }
+
+  function renderMonth(wrap) {
+    const [start, end] = calRange(), today = new Date(), month = cal.cursor.getMonth();
+    const dow = document.createElement('div'); dow.className = 'cal-dow';
+    for (let i = 0; i < 7; i++) { const s = document.createElement('span'); s.textContent = fmt(addDays(start, i), { weekday: 'short' }); dow.appendChild(s); }
+    const grid = document.createElement('div'); grid.className = 'cal-month';
+    for (let d = new Date(start); d < end; d = addDays(d, 1)) {
+      const cell = document.createElement('div'); cell.className = 'cal-day';
+      if (d.getMonth() !== month) cell.classList.add('out');
+      if (sameDay(d, today)) cell.classList.add('today');
+      const day = new Date(d), items = postsOn(day);
+      const num = document.createElement('button'); num.type = 'button'; num.className = 'dnum'; num.textContent = d.getDate();
+      num.setAttribute('aria-label', `${fmt(day, { weekday: 'long', day: 'numeric', month: 'long' })}, ${items.length} post${items.length === 1 ? '' : 's'}. Open day view`);
+      num.onclick = () => { cal.cursor = day; setMode('day'); };
+      cell.appendChild(num);
+      const max = items.length > 3 ? 2 : 3;
+      items.slice(0, max).forEach(p => cell.appendChild(evButton(p, 'chip')));
+      if (items.length > max) {
+        const more = document.createElement('button'); more.type = 'button'; more.className = 'more-btn';
+        more.textContent = `+${items.length - max} more`;
+        more.onclick = () => { cal.cursor = day; setMode('day'); };
+        cell.appendChild(more);
+      }
+      grid.appendChild(cell);
+    }
+    wrap.append(dow, grid);
+  }
+
+  function renderTimeGrid(wrap) {
+    const [start] = calRange(), days = cal.mode === 'week' ? 7 : 1, today = new Date();
+    const g = document.createElement('div'); g.className = 'cal-time';
+    g.style.setProperty('--days', days); g.style.setProperty('--colmin', days === 7 ? '108px' : '220px');
+    const hourPx = 52;
+    g.appendChild(Object.assign(document.createElement('div'), { className: 'corner' }));
+    for (let i = 0; i < days; i++) {
+      const d = addDays(start, i), h = document.createElement('button'); h.type = 'button'; h.className = 'colhead';
+      if (sameDay(d, today)) h.classList.add('today');
+      const w = document.createElement('span'); w.textContent = fmt(d, { weekday: 'short' });
+      const n = document.createElement('b'); n.textContent = d.getDate();
+      h.append(w, n); h.setAttribute('aria-label', fmt(d, { weekday: 'long', day: 'numeric', month: 'long' }) + (days > 1 ? '. Open day view' : ''));
+      if (days > 1) h.onclick = () => { cal.cursor = d; setMode('day'); }; else h.disabled = true;
+      g.appendChild(h);
+    }
+    const gut = document.createElement('div'); gut.className = 'gutter'; gut.setAttribute('aria-hidden', 'true');
+    for (let hr = 1; hr < 24; hr++) { const s = document.createElement('span'); s.style.top = hr * hourPx + 'px'; s.textContent = String(hr).padStart(2, '0') + ':00'; gut.appendChild(s); }
+    g.appendChild(gut);
+    let earliest = 24;
+    for (let i = 0; i < days; i++) {
+      const d = addDays(start, i), col = document.createElement('div'); col.className = 'daycol';
+      if (sameDay(d, today)) {
+        col.classList.add('today');
+        const now = document.createElement('div'); now.className = 'now';
+        now.style.top = (today.getHours() + today.getMinutes() / 60) * hourPx + 'px'; col.appendChild(now);
+      }
+      // lay out overlapping posts side by side (each block covers ~1 hour)
+      const items = postsOn(d).map(p => { const t = new Date(p.scheduled_at); return { p, m: t.getHours() * 60 + t.getMinutes() }; });
+      let group = [], groupEnd = -1;
+      const flush = () => {
+        const lanes = [];
+        group.forEach(it => { let l = lanes.findIndex(end => end <= it.m); if (l < 0) { l = lanes.length; lanes.push(0); } lanes[l] = it.m + 60; it.lane = l; });
+        group.forEach(it => {
+          const b = evButton(it.p, days === 1 ? 'tall' : 'block');
+          b.classList.add('ev-block');
+          b.style.top = (it.m / 60) * hourPx + 1 + 'px';
+          b.style.height = Math.max(hourPx - 4, 36) + 'px';
+          b.style.left = `calc(${(100 / lanes.length) * it.lane}% + 2px)`;
+          b.style.width = `calc(${100 / lanes.length}% - 4px)`;
+          col.appendChild(b);
+        });
+        group = []; groupEnd = -1;
+      };
+      items.forEach(it => { if (group.length && it.m >= groupEnd) flush(); group.push(it); groupEnd = Math.max(groupEnd, it.m + 60); earliest = Math.min(earliest, it.m / 60); });
+      flush();
+      g.appendChild(col);
+    }
+    wrap.appendChild(g);
+    requestAnimationFrame(() => { wrap.scrollTop = Math.max(0, Math.max(0, Math.min(7, Math.floor(earliest) - 1)) * hourPx - 14); });
+  }
+
+  function renderCal() {
+    $('calTitle').textContent = calTitle();
+    document.querySelectorAll('.seg button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.mode === cal.mode)));
+    const unit = { month: 'month', week: 'week', day: 'day' }[cal.mode];
+    $('calPrev').setAttribute('aria-label', 'Previous ' + unit); $('calNext').setAttribute('aria-label', 'Next ' + unit);
+    const wrap = $('calWrap'), keepScroll = wrap.scrollTop; wrap.innerHTML = '';
+    if (cal.mode === 'month') renderMonth(wrap); else renderTimeGrid(wrap);
+    if (cal.mode === 'month') wrap.scrollTop = keepScroll;
+    $('calEmpty').hidden = !cal.loaded || cal.posts.length > 0;
+    if (cal.openId !== null) {
+      const b = wrap.querySelector(`.ev[data-post="${cal.openId}"]`);
+      if (b && cal.posts.some(p => p.id === cal.openId)) placePop(b); else closePop(false);
+    }
+  }
+  function setMode(m) {
+    cal.mode = m; closePop(false);
+    try { localStorage.setItem('rai.calMode', m); } catch (e) {}
+    renderCal();
+  }
+  function step(dir) {
+    closePop(false);
+    const c = cal.cursor;
+    cal.cursor = cal.mode === 'month' ? new Date(c.getFullYear(), c.getMonth() + dir, 1)
+      : addDays(c, dir * (cal.mode === 'week' ? 7 : 1));
+    renderCal();
+  }
+  $('calPrev').onclick = () => step(-1);
+  $('calNext').onclick = () => step(1);
+  $('calToday').onclick = () => { closePop(false); cal.cursor = startOfDay(new Date()); renderCal(); };
+  document.querySelectorAll('.seg button').forEach(b => { b.onclick = () => setMode(b.dataset.mode); });
+
+  /* ---------- post pop-up ---------- */
+  const pop = $('postPop');
+  let popAnchor = null;
+  function openPop(id, anchor) {
+    const p = cal.posts.find(x => x.id === id); if (!p) return;
+    cal.openId = id; popAnchor = anchor;
+    document.querySelectorAll('.ev.open').forEach(x => x.classList.remove('open')); anchor.classList.add('open');
+    const when = new Date(p.scheduled_at), st = postState(p);
+    $('popId').textContent = p.property_id || 'No Property ID';
+    $('popAddr').textContent = p.address || 'No address';
+    $('popWhen').textContent = fmt(when, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) + ' at ' + timeOf(when);
+    $('popStatus').textContent = STATE_LABEL[st]; $('popStatus').className = 'status ' + st;
+    $('popHandle').textContent = p.handle || '';
+    const img = $('popImg'); img.textContent = '';
+    if (p.has_image) {
+      const im = document.createElement('img'); im.alt = `Photo of ${p.address || 'the property'}`; im.src = `/api/posts/${p.id}/image`;
+      im.onerror = () => { img.textContent = 'No picture'; };
+      img.appendChild(im);
+    } else img.textContent = 'No picture';
+    $('popToggle').textContent = p.status === 'posted' ? 'Mark as scheduled' : 'Mark as posted';
+    $('popStudio').hidden = !p.listing_id;
+    if (p.listing_id) $('popStudio').href = '/studio?listing=' + p.listing_id;
+    pop.hidden = false; placePop(anchor);
+    $('popClose').focus();
+  }
+  function placePop(anchor) {
+    popAnchor = anchor; anchor.classList.add('open');
+    const r = anchor.getBoundingClientRect(), pw = pop.offsetWidth, ph = pop.offsetHeight, m = 8;
+    const clamp = (v, lo, hi) => Math.max(lo, Math.min(v, hi));
+    let left, top;
+    if (r.right + m + pw <= innerWidth - m) { left = r.right + m; top = r.top; }          // right of the post
+    else if (r.left - m - pw >= m) { left = r.left - pw - m; top = r.top; }              // left of it
+    else { left = clamp(r.left, m, innerWidth - pw - m); top = r.bottom + m + ph <= innerHeight - m ? r.bottom + m : r.top - ph - m; }
+    top = clamp(top, m, innerHeight - ph - m);
+    pop.style.left = left + 'px'; pop.style.top = top + 'px';
+  }
+  function closePop(restoreFocus = true) {
+    if (pop.hidden) { cal.openId = null; return; }
+    pop.hidden = true;
+    const id = cal.openId; cal.openId = null;
+    document.querySelectorAll('.ev.open').forEach(x => x.classList.remove('open'));
+    if (restoreFocus) { const b = $('calWrap').querySelector(`.ev[data-post="${id}"]`); if (b) b.focus(); }
+  }
+  $('popClose').onclick = () => closePop();
+  document.addEventListener('mousedown', e => { if (!pop.hidden && !pop.contains(e.target) && !e.target.closest('.ev')) closePop(false); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && !pop.hidden && !$('confirmDialog').open) { e.preventDefault(); closePop(); } });
+  addEventListener('resize', () => { if (!pop.hidden && popAnchor && popAnchor.isConnected) placePop(popAnchor); });
+  $('calWrap').addEventListener('scroll', () => { if (!pop.hidden && popAnchor && popAnchor.isConnected) placePop(popAnchor); });
+  $('popToggle').onclick = async () => {
+    const p = cal.posts.find(x => x.id === cal.openId); if (!p) return;
+    try {
+      const { post } = await api('PATCH', `/api/posts/${p.id}`, { status: p.status === 'posted' ? 'scheduled' : 'posted' });
+      Object.assign(p, post); renderCal();
+      const b = $('calWrap').querySelector(`.ev[data-post="${p.id}"]`); if (b) openPop(p.id, b);
+      toast(post.status === 'posted' ? 'Marked as posted' : 'Marked as scheduled');
+    } catch (err) { toast(err.message); }
+  };
+  $('popDelete').onclick = () => {
+    const p = cal.posts.find(x => x.id === cal.openId); if (!p) return;
+    askConfirm('Delete scheduled post?', `The post for ${p.property_id || 'this property'}${p.address ? ' · ' + p.address : ''} on ${fmt(new Date(p.scheduled_at), { day: 'numeric', month: 'long' })} will be removed from the Calendar. The listing itself is not affected.`,
+      async () => {
+        try {
+          await api('DELETE', `/api/posts/${p.id}`);
+          cal.posts = cal.posts.filter(x => x.id !== p.id); closePop(false); renderCal(); toast('Post deleted');
+        } catch (err) { toast(err.message); }
+      }, () => $('popDelete').focus());
+  };
+
+  /* ---------- views & routing (/listings, /calendar) ---------- */
+  const VIEWS = { listings: { el: 'viewListings', title: 'Listings' }, calendar: { el: 'viewCalendar', title: 'Calendar' } };
+  const viewFromPath = () => location.pathname.replace(/\/+$/, '') === '/calendar' ? 'calendar' : 'listings';
+  function showView(name) {
+    for (const k in VIEWS) $(VIEWS[k].el).hidden = k !== name;
+    document.querySelectorAll('.sidenav a[data-view]').forEach(a => {
+      if (a.dataset.view === name) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+    });
+    document.title = VIEWS[name].title + ' · Realtor AI';
+    if (name !== 'calendar') closePop(false);
+    if (name === 'calendar') { renderCal(); loadPosts(); }
+  }
+  document.querySelectorAll('.sidenav a[data-view]').forEach(a => a.addEventListener('click', e => {
+    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault(); navOpen(false);
+    if (a.getAttribute('href') !== location.pathname) history.pushState(null, '', a.getAttribute('href'));
+    showView(a.dataset.view);
+  }));
+  addEventListener('popstate', () => showView(viewFromPath()));
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && !$('viewCalendar').hidden) loadPosts(); // e.g. after scheduling in a studio tab
+  });
+
   /* ---------- boot ---------- */
   (async function boot() {
     renderHead();
+    showView(viewFromPath());
     try {
       const [u, l] = await Promise.all([api('GET', '/api/me'), api('GET', '/api/listings')]);
       me = u.user; listings = l.listings;

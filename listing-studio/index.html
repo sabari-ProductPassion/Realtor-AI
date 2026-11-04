@@ -888,16 +888,20 @@ async function fetchListing(id){
   };
 }
 
+let CURRENT_LISTING = null; // listing loaded via ?listing=ID, linked to scheduled posts
+
 /* boot */
 (async function boot(){
   buildTemplatePicker();
   let fromListing = null;
+  CURRENT_LISTING = null;
   if (LISTING_ID){
     try { fromListing = await fetchListing(LISTING_ID); }
     catch (e){ toast(e.message + ' Showing sample data.'); }
   }
   if (fromListing){
     Object.assign(S.d, fromListing.d);
+    CURRENT_LISTING = fromListing.l;
     syncFieldsFromState();
     $('sheetText').value = '';
     $('fromListing').textContent = `Post for ${fromListing.l.property_id}${fromListing.l.address ? ' · ' + fromListing.l.address : ''}`;
@@ -1044,14 +1048,20 @@ function renderQueue(){
     const acts = row.querySelector('.acts');
     const mk = (label, fn, cls) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'small ' + (cls || ''); b.textContent = label; b.onclick = fn; acts.appendChild(b); };
     mk('Download pack', () => downloadPack(it), due ? 'primary' : '');
-    mk(it.status === 'posted' ? 'Mark as scheduled' : 'Mark as posted', () => { it.status = it.status === 'posted' ? 'scheduled' : 'posted'; renderQueue(); });
-    mk('Remove', () => { Q.splice(Q.indexOf(it), 1); renderQueue(); });
+    mk(it.status === 'posted' ? 'Mark as scheduled' : 'Mark as posted', () => {
+      it.status = it.status === 'posted' ? 'scheduled' : 'posted'; renderQueue();
+      if (it.serverId) postsApi('PATCH', '/api/posts/' + it.serverId, { status: it.status }).catch(e => toast('Calendar not updated: ' + e.message));
+    });
+    mk('Remove', () => {
+      Q.splice(Q.indexOf(it), 1); renderQueue();
+      if (it.serverId) postsApi('DELETE', '/api/posts/' + it.serverId).then(() => toast('Removed from schedule and Calendar'), e => toast('Calendar not updated: ' + e.message));
+    });
     box.appendChild(row);
   });
   $('csvBtn').disabled = !Q.length || !dl;
-  $('queueHint').textContent = Q.length
+  $('queueHint').textContent = (Q.length
     ? `${Q.length} post${Q.length > 1 ? 's' : ''} queued. The queue lives in this page, so download a pack before closing it. Due posts need uploading by hand.`
-    : 'The queue lives in this page. Download a pack before closing it.';
+    : 'The queue lives in this page. Download a pack before closing it.') + (calendarSync ? ' Scheduled posts also appear in your Calendar.' : '');
 }
 async function downloadPack(it){
   if (typeof JSZip === 'undefined'){ toast('ZIP library did not load'); return; }
@@ -1064,12 +1074,39 @@ async function downloadPack(it){
     await saveFile(`${base}-post-pack.zip`, await zip.generateAsync({ type: 'blob', compression: 'STORE' }));
   } catch (e){ toast('Could not build the pack'); }
 }
-$('schedAdd').onclick = () => {
+/* ---------- Calendar sync (Realtor AI backend only) ---------- */
+let calendarSync = false; // true once /api/me answers, i.e. the page is served by the backend and signed in
+async function postsApi(method, url, body){
+  const r = await fetch(url, { method, credentials: 'same-origin',
+    headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || 'request failed');
+  return j;
+}
+/* 640x480 JPEG of the cover photo for the Calendar pop-up; null when there is no photo. */
+function coverPicture(){
+  const im = S.photos[0] && S.photos[0].img; if (!im) return null;
+  try {
+    const c = document.createElement('canvas'); c.width = 640; c.height = 480;
+    cover(c.getContext('2d'), im, 0, 0, 640, 480);
+    return c.toDataURL('image/jpeg', .8);
+  } catch (e){ return null; }
+}
+$('schedAdd').onclick = async () => {
   const v = $('schedAt').value; if (!v){ toast('Pick a date and time'); return; }
   const when = new Date(v); if (isNaN(when)){ toast('That date and time is not valid'); return; }
   if (!$('caption').value.trim()) $('caption').value = buildCaption(S.d);
-  Q.push({ id: qid++, snap: snapshot(), caption: $('caption').value, handle: $('igHandle').value.trim(), when, status: 'scheduled' });
-  renderQueue(); toast('Added to schedule');
+  const it = { id: qid++, snap: snapshot(), caption: $('caption').value, handle: $('igHandle').value.trim(), when, status: 'scheduled' };
+  Q.push(it); renderQueue();
+  if (!calendarSync){ toast('Added to schedule'); return; }
+  try {
+    const { post } = await postsApi('POST', '/api/posts', {
+      listing_id: CURRENT_LISTING ? CURRENT_LISTING.id : null,
+      property_id: CURRENT_LISTING ? CURRENT_LISTING.property_id : '',
+      address: S.d.address, scheduled_at: when.toISOString(), caption: it.caption, handle: it.handle, image: coverPicture()
+    });
+    it.serverId = post.id; toast('Added to schedule and Calendar');
+  } catch (e){ toast('Added here, but not saved to Calendar: ' + e.message); }
 };
 $('csvBtn').onclick = () => {
   const rows = [['post_at', 'account', 'status', 'address', 'caption', 'image_files']];
@@ -1084,7 +1121,7 @@ $('csvBtn').onclick = () => {
 /* account bar: only when served by the Realtor AI backend (not when opened as a file) */
 if (/^https?:$/.test(location.protocol)) fetch('/api/me', { credentials: 'same-origin' })
   .then(r => r.ok ? r.json() : null)
-  .then(j => { if (j && j.user){ $('acctName').textContent = 'Signed in as ' + j.user.name; $('acct').hidden = false; } })
+  .then(j => { if (j && j.user){ $('acctName').textContent = 'Signed in as ' + j.user.name; $('acct').hidden = false; calendarSync = true; renderQueue(); } })
   .catch(() => {});
 
 /* init */

@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Listings · Realtor AI</title>
+<title>Realtor AI</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700;800&display=swap">
 <link rel="stylesheet" href="/app.css">
 </head><body>
@@ -32,14 +32,18 @@
 
   <nav class="sidenav" id="sidenav" aria-label="Main">
     <ul>
-      <li><a href="/listings" aria-current="page">
+      <li><a href="/listings" data-view="listings">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M3.5 9.5h17M9 9.5v10"/></svg>
         Listings</a></li>
+      <li><a href="/calendar" data-view="calendar">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg>
+        Calendar</a></li>
     </ul>
   </nav>
   <div class="scrim" id="scrim" hidden></div>
 
   <main class="main">
+   <section class="view" id="viewListings" hidden>
     <div class="page-head">
       <div>
         <h1>Listings <span class="count" id="count"></span></h1>
@@ -73,6 +77,31 @@
       <p class="no-results" id="noResults" hidden>No listings match your search.</p>
     </div>
     <p class="loading" id="loading">Loading listings…</p>
+   </section>
+
+   <section class="view" id="viewCalendar" hidden>
+    <div class="page-head">
+      <div>
+        <h1>Calendar</h1>
+        <p class="sub">Posts you've scheduled in Listing Studio. Click a post for details.</p>
+      </div>
+      <div class="toolbar cal-toolbar">
+        <button class="btn" type="button" id="calToday">Today</button>
+        <div class="cal-nav">
+          <button class="icon-btn" type="button" id="calPrev"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button>
+          <button class="icon-btn" type="button" id="calNext"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
+        </div>
+        <h2 class="cal-title" id="calTitle" aria-live="polite"></h2>
+        <div class="seg" role="group" aria-label="Calendar view">
+          <button type="button" data-mode="month" aria-pressed="true">Month</button>
+          <button type="button" data-mode="week" aria-pressed="false">Week</button>
+          <button type="button" data-mode="day" aria-pressed="false">Day</button>
+        </div>
+      </div>
+    </div>
+    <div class="cal-wrap" id="calWrap"></div>
+    <p class="cal-empty" id="calEmpty" hidden>No posts scheduled yet. Open a listing with <b>Make post</b>, then use <b>Caption &amp; schedule</b> in the studio to add one.</p>
+   </section>
   </main>
 </div>
 
@@ -104,6 +133,23 @@
     <button class="btn danger" type="button" id="confirmYes">Delete</button>
   </div>
 </dialog>
+
+<div class="pop" id="postPop" role="dialog" aria-modal="false" aria-labelledby="popAddr" hidden>
+  <button class="icon-btn pop-close" type="button" id="popClose" aria-label="Close">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  <div class="pop-img" id="popImg"></div>
+  <div class="pop-body">
+    <span class="pop-id" id="popId"></span>
+    <h3 id="popAddr"></h3>
+    <p class="pop-when" id="popWhen"></p>
+    <p class="pop-meta"><span class="status" id="popStatus"></span><span id="popHandle"></span></p>
+    <div class="pop-acts">
+      <button class="btn" type="button" id="popToggle"></button>
+      <a class="btn" id="popStudio" href="#">Open in studio</a>
+      <button class="btn danger-text" type="button" id="popDelete">Delete</button>
+    </div>
+  </div>
+</div>
 
 <div class="toast" id="toast" role="status" hidden></div>
 <script src="/app.js"></script>

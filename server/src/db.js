@@ -49,6 +49,21 @@ function openDb(dbPath) {
       created_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS listing_images_listing ON listing_images(listing_id);
+    CREATE TABLE IF NOT EXISTS scheduled_posts (
+      id           INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      listing_id   INTEGER REFERENCES listings(id) ON DELETE SET NULL,
+      property_id  TEXT NOT NULL DEFAULT '',
+      address      TEXT NOT NULL DEFAULT '',
+      scheduled_at INTEGER NOT NULL,
+      caption      TEXT NOT NULL DEFAULT '',
+      handle       TEXT NOT NULL DEFAULT '',
+      status       TEXT NOT NULL DEFAULT 'scheduled',
+      image        BLOB,
+      created_at   INTEGER NOT NULL,
+      updated_at   INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS scheduled_posts_user_time ON scheduled_posts(user_id, scheduled_at);
   `);
   /* Columns added after the first release. */
   const userCols = db.prepare('PRAGMA table_info(users)').all().map(c => c.name);
@@ -78,6 +93,20 @@ function openDb(dbPath) {
     insertImage: db.prepare('INSERT INTO listing_images (listing_id, mime, data, thumb, created_at) VALUES (?, ?, ?, ?, ?)'),
     getImage: db.prepare(`SELECT i.mime, i.data, i.thumb FROM listing_images i JOIN listings l ON l.id = i.listing_id
                           WHERE i.id = ? AND i.listing_id = ? AND l.user_id = ?`),
+    /* Scheduled posts show the linked listing's current Property ID; address is what the post was made with. */
+    listPosts: db.prepare(`SELECT p.id, l.id AS listing_id, COALESCE(l.property_id, p.property_id) AS property_id,
+        CASE WHEN p.address = '' THEN COALESCE(l.address, '') ELSE p.address END AS address,
+        p.scheduled_at, p.caption, p.handle, p.status,
+        (p.image IS NOT NULL OR EXISTS (SELECT 1 FROM listing_images i WHERE i.listing_id = l.id)) AS has_image
+      FROM scheduled_posts p LEFT JOIN listings l ON l.id = p.listing_id AND l.user_id = p.user_id
+      WHERE p.user_id = ? AND p.scheduled_at >= ? AND p.scheduled_at < ? ORDER BY p.scheduled_at, p.id`),
+    getPostRow: db.prepare('SELECT id, scheduled_at FROM scheduled_posts WHERE id = ? AND user_id = ?'),
+    insertPost: db.prepare(`INSERT INTO scheduled_posts (user_id, listing_id, property_id, address, scheduled_at, caption, handle, status, image, created_at, updated_at)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+    deletePost: db.prepare('DELETE FROM scheduled_posts WHERE id = ? AND user_id = ?'),
+    postImage: db.prepare('SELECT image FROM scheduled_posts WHERE id = ? AND user_id = ? AND image IS NOT NULL'),
+    postListingCover: db.prepare(`SELECT i.thumb FROM scheduled_posts p JOIN listings l ON l.id = p.listing_id AND l.user_id = p.user_id
+                                  JOIN listing_images i ON i.listing_id = l.id WHERE p.id = ? AND p.user_id = ? ORDER BY i.id LIMIT 1`),
     deleteImage: db.prepare(`DELETE FROM listing_images WHERE id = ? AND listing_id IN
                              (SELECT id FROM listings WHERE id = ? AND user_id = ?)`)
   };
@@ -161,6 +190,34 @@ function openDb(dbPath) {
     },
     getImage: (imageId, listingId, userId) => q.getImage.get(imageId, listingId, userId) || null,
     deleteImage: (imageId, listingId, userId) => q.deleteImage.run(imageId, listingId, userId).changes > 0,
+
+    listPosts(userId, from = 0, to = 8.64e15) {
+      return q.listPosts.all(userId, from, to).map(p => ({ ...p, has_image: !!p.has_image }));
+    },
+    getPost(id, userId) {
+      const r = q.getPostRow.get(id, userId); if (!r) return null;
+      return this.listPosts(userId, r.scheduled_at, r.scheduled_at + 1).find(p => p.id === id) || null;
+    },
+    createPost(userId, f) {
+      const now = Date.now();
+      const r = q.insertPost.run(userId, f.listing_id ?? null, f.property_id || '', f.address || '', f.scheduled_at,
+        f.caption || '', f.handle || '', f.status || 'scheduled', f.image || null, now, now);
+      return this.getPost(Number(r.lastInsertRowid), userId);
+    },
+    updatePost(id, userId, f) {
+      const cols = ['scheduled_at', 'caption', 'handle', 'status', 'address', 'property_id'].filter(c => f[c] !== undefined);
+      if (cols.length) {
+        db.prepare(`UPDATE scheduled_posts SET ${cols.map(c => c + ' = ?').join(', ')}, updated_at = ? WHERE id = ? AND user_id = ?`)
+          .run(...cols.map(c => f[c]), Date.now(), id, userId);
+      }
+      return this.getPost(id, userId);
+    },
+    deletePost: (id, userId) => q.deletePost.run(id, userId).changes > 0,
+    /* The post's own picture, else the linked listing's cover thumbnail. */
+    postImage(id, userId) {
+      const own = q.postImage.get(id, userId); if (own) return own.image;
+      const cover = q.postListingCover.get(id, userId); return cover ? cover.thumb : null;
+    },
     close: () => db.close()
   };
 }

@@ -16,7 +16,7 @@ Open http://127.0.0.1:3000. Signed-out visitors are sent to `/login`. After sign
 ## The app
 
 - **Top bar:** your profile (photo or initials). The menu lets you upload or remove a profile photo and log out.
-- **Side nav:** Listings.
+- **Side nav:** Listings and Calendar.
 - **Listings:** a spreadsheet-style table of the properties you're preparing to sell, with these columns: Property ID, Property address, Bedrooms, Bathrooms, Area (m²), List price, Key features, Images, Seller name, Seller contact number.
   - Click a cell to select it. Click again, double-click, press Enter or just start typing to edit. Changes save automatically.
   - Enter saves and moves down, Tab moves right, Esc cancels, Delete clears the cell, and the arrow keys move around.
@@ -27,6 +27,14 @@ Open http://127.0.0.1:3000. Signed-out visitors are sent to `/login`. After sign
   - Each agent sees only their own listings.
   - **Make post** (on each row, or Ctrl/⌘+Enter on any cell in the row) opens Listing Studio at `/studio?listing=<id>`. It fills in the address, price, beds, baths and area, uses your name as the agent, loads the listing's photos (up to 8) and adds the key features to the caption. Your phone and company name aren't stored on your account yet, so add them in step 4 or pick a saved brand kit.
 - Listing Studio is also at `/studio` on its own (sample data).
+- **Calendar** (`/calendar`): posts you schedule in Listing Studio (step 5, **Add to schedule**) are saved to your account and appear here.
+  - Month, week and day views, with Today and previous/next buttons. The view you pick is remembered.
+  - Each post shows its time, Property ID and address. Posts that are past their time and not marked as posted are flagged in red.
+  - Clicking a post opens a pop-up with the house picture, Property ID, address, date and time, status and Instagram account. From there you can mark it as posted, open its listing in the studio, or delete it.
+  - Clicking a date (month view) or a day header (week view) opens that day.
+  - The picture is the cover photo as it was when you scheduled the post, or else the listing's first photo.
+  - Removing a post or marking it as posted in the studio's queue updates the Calendar too.
+  - Deleting a listing keeps its scheduled posts, along with the Property ID and address they were made with.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
@@ -51,6 +59,7 @@ npm test
 | `GET /` | Redirects to `/listings` (or `/login`) |
 | `GET /listings` | App shell with the listings table |
 | `GET /studio` | Listing Studio (`?listing=<id>` fills it from that listing) |
+| `GET /calendar` | App shell, Calendar view |
 | `GET /logout` | End the session, back to `/login` |
 | `POST /api/signup` | `{name, email, password}`. Creates the account and signs in (201) |
 | `POST /api/login` | `{email, password}`. Signs in (200) or 401 |
@@ -62,6 +71,10 @@ npm test
 | `GET/PATCH/DELETE /api/listings/:id` | Read, update some fields, delete |
 | `POST /api/listings/:id/images` | `{image, thumb}` as data URLs. Image ≤5 MB, thumbnail JPEG ≤400 KB |
 | `GET/DELETE /api/listings/:id/images/:imageId` | Fetch (`?size=thumb` for the thumbnail) or delete |
+| `GET /api/posts?from=&to=` | Scheduled posts (times in ms since epoch; range optional) |
+| `POST /api/posts` | `{scheduled_at, listing_id?, property_id?, address?, caption?, handle?, image?}`. With `listing_id`, the ID and address default to the listing's |
+| `GET/PATCH/DELETE /api/posts/:id` | Read, update (`status` scheduled/posted, `scheduled_at`, caption, handle), delete |
+| `GET /api/posts/:id/image` | The post's picture, or the listing's cover thumbnail |
 
 All listing and image routes require a session, and they only reach listings that belong to the signed-in agent. Anyone else's listing returns 404.
 

@@ -14,6 +14,7 @@ Open `index.html` in a browser; no build step. Dependencies: JSZip (CDN) and Goo
 ## Backend integration (only when served by `server/`, i.e. over http/https)
 - An account bar (`#acct`) appears from `GET /api/me`.
 - `/studio?listing=<id>`: `fetchListing()` loads `/api/listings/<id>` plus its images into `S.d` / `S.photos` (same origin, so canvases stay exportable) and skips the sample sheet. `S.d.features` (key features) only feeds the caption.
+- Schedule queue sync: once `/api/me` answers, `calendarSync` is true. **Add to schedule** also sends `POST /api/posts` (with `listing_id` when a listing is loaded, plus a 640x480 cover picture from `coverPicture()`). The queue's Mark posted and Remove buttons PATCH or DELETE that post, and these posts appear in the app's Calendar.
 - When the file is opened directly, none of this runs.
 
 ## Conventions
@@ -25,4 +26,4 @@ Open `index.html` in a browser; no build step. Dependencies: JSZip (CDN) and Goo
 - Starter brand kits are generic palettes. Real agency kits (Sherry FitzGerald, Hooke & MacDonald, DNG) need their official hex codes, fonts and logo files from the owner.
 - Google Sheets: paste/CSV only. Outside the Claude sandbox, fetching a sheet published to the web as CSV is probably possible; add a URL field.
 - No Instagram login or publishing. The queue is in memory and exports a ZIP pack + CSV. Real publishing needs a small backend using Meta's Instagram Graph API (business account, public image URLs); decide that deliberately.
-- Ideas: story size (1080x1920), "Sold / Price reduced" variants, BER badge, persisting the queue.
+- Ideas: story size (1080x1920), "Sold / Price reduced" variants, BER badge. With the backend, scheduled posts persist (Calendar), but the queue's download packs only exist in the open page.
