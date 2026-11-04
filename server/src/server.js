@@ -10,7 +10,8 @@ const app = createApp({
   secureCookies: process.env.COOKIE_SECURE === '1',
   trustProxy: process.env.TRUST_PROXY === '1',
   resendKey: process.env.RESEND_API_KEY,
-  mailFrom: process.env.MAIL_FROM
+  mailFrom: process.env.MAIL_FROM,
+  anthropicKey: process.env.ANTHROPIC_API_KEY
 });
 
 app.listen(port, host, () => console.log(`Realtor AI running at http://${host}:${port}`));

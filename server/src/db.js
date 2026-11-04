@@ -280,6 +280,7 @@ function openDb(dbPath) {
 
     /* ---------- enquiries ---------- */
     listEnquiries: (userId, listingId) => q.listEnquiries.all(userId, listingId),
+    allEnquiries: userId => db.prepare('SELECT * FROM enquiries WHERE user_id = ? ORDER BY created_at DESC').all(userId),
     getEnquiry: (id, userId) => q.getEnquiry.get(id, userId) || null,
     createEnquiry(userId, listingId, f) {
       const now = Date.now();

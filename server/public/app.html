@@ -10,6 +10,9 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
     </button>
     <a class="logo" href="/listings"><span class="mark">RA</span><span>Realtor AI</span></a>
+    <button class="digest-btn" id="digestBtn" type="button" aria-haspopup="dialog" aria-controls="digestDialog">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 4.6L18.5 9l-4.7 1.6L12 15l-1.8-4.4L5.5 9l4.7-1.4zM18 15l.9 2.1L21 18l-2.1.9L18 21l-.9-2.1L15 18l2.1-.9z"/></svg>
+      <span>Daily digest</span></button>
     <div class="profile">
       <button class="profile-btn" id="profileBtn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="profileMenu">
         <span class="avatar" id="topAvatar" aria-hidden="true"></span>
@@ -195,6 +198,15 @@
       <button class="btn primary" type="submit" id="mailSend">Send</button>
     </div>
   </form>
+</dialog>
+
+<dialog class="drawer" id="digestDialog" aria-labelledby="digestTitle">
+  <div class="drawer-head">
+    <div><h2 id="digestTitle">Daily digest</h2><p class="sub" id="digestDate"></p></div>
+    <button class="icon-btn" type="button" id="digestClose" aria-label="Close">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  </div>
+  <div class="drawer-body" id="digestBody"></div>
 </dialog>
 
 <div class="toast" id="toast" role="status" hidden></div>

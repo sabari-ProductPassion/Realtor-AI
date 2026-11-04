@@ -10,6 +10,7 @@ const P = require('./posts');
 const E = require('./enquiries');
 const crypto = require('node:crypto');
 const { createMailer } = require('./mail');
+const D = require('./digest');
 
 const COOKIE = 'rai_session';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -48,6 +49,9 @@ function createApp(opts = {}) {
   const signupByIp = A.rateLimiter(opts.signupLimit || 10, 60 * 60 * 1000);
   const enquiryByIp = A.rateLimiter(opts.enquiryLimit || 5, 10 * 60 * 1000);
   const mailer = opts.mailer || createMailer({ apiKey: opts.resendKey, from: opts.mailFrom });
+  const digestAI = opts.digestAI !== undefined ? opts.digestAI : D.createDigestAI({ apiKey: opts.anthropicKey });
+  const aiByUser = A.rateLimiter(opts.digestLimit || 12, 60 * 60 * 1000);
+  const digestCache = new Map(); // user id -> { key, ai, at }
 
   db.purgeExpired();
   const purgeTimer = setInterval(() => db.purgeExpired(), 60 * 60 * 1000);
@@ -335,6 +339,31 @@ function createApp(opts = {}) {
     [['POST'], /^\/api\/public\/listings\/([\w-]{16})\/enquiries$/, (req, res, p) => publicRoute(req, res, p[1], 'enquire')]
   ];
 
+  /* ---------- daily digest ---------- */
+  async function digestRoute(req, res, user) {
+    const v = D.validateRequest(await readJson(req));
+    if (v.error) return json(res, 400, { error: v.error });
+    const { facts, tasks } = D.buildFacts(db, user, v.value);
+    const out = { generated_at: Date.now(), facts, tasks, ai: { configured: !!digestAI, model: digestAI ? D.MODEL : null } };
+    if (!digestAI || v.value.skipAI) return json(res, 200, out); // ai:false = facts only, returned instantly
+    // Reuse the last summary while nothing has changed (saves cost on repeat clicks); "Regenerate" forces a new one.
+    const key = D.hashOf({ facts, tasks, day: v.value.bounds[0] });
+    const cached = digestCache.get(user.id);
+    if (cached && cached.key === key && !v.value.refresh) return json(res, 200, { ...out, ai: { ...out.ai, ...cached.ai, cached: true }, generated_at: cached.at });
+    if (aiByUser.blocked(user.id)) {
+      return json(res, 200, { ...out, ai: { ...out.ai, error: 'AI summary limit reached for this hour. The list below is up to date.', ...(cached ? { summary: cached.ai.summary, stale: true } : {}) } });
+    }
+    aiByUser.hit(user.id);
+    try {
+      const summary = D.cleanSummary(await digestAI(facts, tasks), facts);
+      digestCache.set(user.id, { key, ai: { summary }, at: out.generated_at });
+      return json(res, 200, { ...out, ai: { ...out.ai, summary } });
+    } catch (err) {
+      if (!err || err.code !== 'refusal') console.error('digest AI:', err && err.message);
+      return json(res, 200, { ...out, ai: { ...out.ai, error: D.describeAIError(err) } });
+    }
+  }
+
   /* [method list, pattern, handler(req, res, user, params, url)] for signed-in routes. */
   const AUTHED = [
     [['GET'], /^\/api\/me$/, (req, res, u) => json(res, 200, { user: publicUser(u) })],
@@ -347,6 +376,7 @@ function createApp(opts = {}) {
     [['POST'], /^\/api\/listings\/(\d{1,12})\/enquiries\/email$/, (req, res, u, p) => emailEnquiries(req, res, u, +p[1])],
     [['POST', 'DELETE'], /^\/api\/listings\/(\d{1,12})\/enquiry-link$/, (req, res, u, p) => enquiryLinkRoute(req, res, u, +p[1])],
     [['PATCH', 'DELETE'], /^\/api\/enquiries\/(\d{1,12})$/, (req, res, u, p) => enquiryRoute(req, res, u, +p[1])],
+    [['POST'], /^\/api\/digest$/, (req, res, u) => digestRoute(req, res, u)],
     [['GET'], /^\/api\/mail$/, (req, res) => json(res, 200, { configured: mailer.configured, from: mailer.from })],
     [['GET', 'POST'], /^\/api\/posts$/, (req, res, u, p, url) => postsRoute(req, res, u, null, url)],
     [['GET', 'PATCH', 'DELETE'], /^\/api\/posts\/(\d{1,12})$/, (req, res, u, p, url) => postsRoute(req, res, u, +p[1], url)],

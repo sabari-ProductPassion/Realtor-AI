@@ -1,6 +1,6 @@
 # Realtor AI server
 
-Accounts, login and hosting for the Realtor AI tools. It uses only Node's built-in modules (`node:http`, `node:crypto`, `node:sqlite`), so there is nothing to `npm install`.
+Accounts, login and hosting for the Realtor AI tools. It uses Node's built-in modules (`node:http`, `node:crypto`, `node:sqlite`). The one npm dependency is the official Anthropic SDK (`@anthropic-ai/sdk`), used only for the AI daily digest.
 
 Requires **Node 22.5 or newer**.
 
@@ -8,8 +8,11 @@ Requires **Node 22.5 or newer**.
 
 ```bash
 cd server
+npm install
 npm start
 ```
+
+`npm install` is only needed for the AI summary. Without it, and without `ANTHROPIC_API_KEY`, everything else still runs.
 
 Open http://127.0.0.1:3000. Signed-out visitors are sent to `/login`. After signing up or logging in, you land on **Listings**.
 
@@ -36,6 +39,12 @@ Open http://127.0.0.1:3000. Signed-out visitors are sent to `/login`. After sign
     - **Seller:** name, phone and email, with Call/Email links and Edit.
     - **Buyer enquiry form:** creates a public link (`/enquire/<code>`) showing the photo, address, price, BER, features and description, plus a viewing request form. Submissions arrive as enquiries. Seller details are never shown. You can turn the link off at any time.
     - **Listing facts.**
+- **Daily digest** (button next to your profile picture): a side panel with:
+  - An **AI summary** (headline, a few sentences, and up to 5 priorities linking to the property) written by Claude (`claude-opus-5-5`, low effort, structured output, server-side refusal fallback).
+  - Exact counts and lists worked out from your data: **Overdue** (posts past their time, enquiries waiting over 24 h), **Today** (posts to publish, new enquiries to answer, failed or undelivered emails), **Tomorrow** (scheduled posts), **Enquiries by property** (new, last 24 h, viewings booked, open) and **Listing gaps** (missing photos, price, BER or seller contact).
+  - The lists show straight away and the AI summary fills in after. The summary is reused while nothing has changed; **Regenerate** forces a new one (max 12 AI calls per agent per hour).
+  - Without `ANTHROPIC_API_KEY`, the panel says the AI summary is off and still shows the lists.
+  - Only property IDs, addresses, times, counts and buyers' first names are sent to Claude. No emails, phone numbers, surnames, messages or seller details.
 - **Calendar** (`/calendar`): posts you schedule in Listing Studio (step 5, **Add to schedule**) are saved to your account and appear here.
   - Month, week and day views, with Today and previous/next buttons. The view you pick is remembered.
   - Each post shows its time, Property ID and address. Posts that are past their time and not marked as posted are flagged in red.
@@ -52,6 +61,7 @@ Open http://127.0.0.1:3000. Signed-out visitors are sent to `/login`. After sign
 | `DB_PATH` | `server/data/realtor-ai.db` | SQLite file (git-ignored) |
 | `COOKIE_SECURE` | off | Set `1` in production behind HTTPS so the session cookie is `Secure` |
 | `TRUST_PROXY` | off | Set `1` behind a reverse proxy so rate limits use `X-Forwarded-For` |
+| `ANTHROPIC_API_KEY` | unset | Claude API key ([console.anthropic.com](https://console.anthropic.com)). Turns on the AI summary in the daily digest |
 | `RESEND_API_KEY` | unset | API key from [Resend](https://resend.com). Turns on real email sending |
 | `MAIL_FROM` | unset | Sender address on a domain verified in Resend, e.g. `Harbour & Hill <viewings@harbourhill.ie>` |
 
@@ -96,6 +106,7 @@ npm test
 | `POST /api/listings/:id/enquiries/email` | `{enquiry_ids, subject, body}`. Sends one email per enquiry; returns each result (`sent`/`outbox`/`failed`/`skipped`) |
 | `POST/DELETE /api/listings/:id/enquiry-link` | Create (or return) / turn off the public enquiry link |
 | `GET /api/mail` | Whether email sending is configured |
+| `POST /api/digest` | `{tz, bounds: [today, tomorrow, day after] start times, refresh?, ai?}` → `{facts, tasks, ai: {configured, summary?, error?, cached?}}`. `ai: false` skips the AI call |
 | `GET /api/public/listings/:code` (+ `/photo`), `POST …/enquiries` | Public form data and submission (no login; rate limited to 5 per 10 min per IP; hidden honeypot field) |
 
 All listing and image routes require a session, and they only reach listings that belong to the signed-in agent. Anyone else's listing returns 404.

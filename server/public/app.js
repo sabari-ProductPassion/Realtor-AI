@@ -1212,6 +1212,113 @@
       h('div', { class: 'side-acts' }, h('a', { class: 'btn sm', href: '/calendar', 'data-nav': true, text: 'Open Calendar' })));
   }
 
+  /* ---------- daily digest (top bar) ---------- */
+  const ICON_SPARK = '<path d="M12 3l1.8 4.6L18.5 9l-4.7 1.6L12 15l-1.8-4.4L5.5 9l4.7-1.4zM18 15l.9 2.1L21 18l-2.1.9L18 21l-.9-2.1L15 18l2.1-.9z"/>';
+  const KIND_ICON = {
+    post: '<rect x="4" y="4" width="16" height="16" rx="4.5"/><circle cx="12" cy="12" r="3.6"/>',
+    enquiry: '<path d="M4 6h16v10H8l-4 4z"/>',
+    email: '<rect x="3.5" y="5.5" width="17" height="13" rx="2"/><path d="M4 7l8 6 8-6"/>',
+    listing: '<path d="M4 11l8-6 8 6v8H4z"/><path d="M10 19v-5h4v5"/>'
+  };
+  const dg = { data: null, seq: 0 };
+  function dayBounds() {
+    const d = new Date(); d.setHours(0, 0, 0, 0);
+    return [d.getTime(), addDays(d, 1).getTime(), addDays(d, 2).getTime()];
+  }
+  const digestReq = extra => api('POST', '/api/digest', { tz: Intl.DateTimeFormat().resolvedOptions().timeZone, bounds: dayBounds(), ...extra });
+
+  async function openDigest() {
+    $('digestDate').textContent = fmt(new Date(), { weekday: 'long', day: 'numeric', month: 'long' });
+    $('digestBody').replaceChildren(h('p', { class: 'loading', text: 'Gathering today\'s tasks…' }));
+    $('digestDialog').showModal(); $('digestBtn').setAttribute('aria-expanded', 'true');
+    loadDigest(false);
+  }
+  /* Facts first (instant), then the AI summary fills in. */
+  async function loadDigest(refresh) {
+    const seq = ++dg.seq;
+    try {
+      const facts = await digestReq({ ai: false });
+      if (seq !== dg.seq) return;
+      dg.data = facts; renderDigest(facts.ai.configured ? 'loading' : null);
+      if (!facts.ai.configured) return;
+      const full = await digestReq({ refresh });
+      if (seq !== dg.seq) return;
+      dg.data = full; renderDigest(null);
+    } catch (err) {
+      if (seq !== dg.seq) return;
+      if (!dg.data) $('digestBody').replaceChildren(h('p', { class: 'dg-empty', text: err.message }));
+      else { dg.data.ai = { ...dg.data.ai, error: err.message }; renderDigest(null); }
+    }
+  }
+
+  function aiCard(ai, state) {
+    const lbl = meta => h('div', { class: 'lbl' }, svg(ICON_SPARK), 'AI summary', meta ? h('span', { class: 'meta', text: meta }) : null);
+    if (!ai.configured) {
+      return h('section', { class: 'dg-ai off', 'aria-label': 'AI summary' }, lbl(),
+        h('p', {}, 'The AI summary is off on this server. Set ', h('code', { text: 'ANTHROPIC_API_KEY' }), ' to turn it on. Everything below is worked out from your data and is up to date.'));
+    }
+    if (state === 'loading') {
+      return h('section', { class: 'dg-ai', 'aria-label': 'AI summary', 'aria-busy': 'true' }, lbl('Writing…'),
+        h('div', { class: 'skel w60' }), h('div', { class: 'skel w90' }), h('div', { class: 'skel w75' }));
+    }
+    const regen = h('button', { class: 'btn sm', type: 'button', text: ai.summary ? 'Regenerate' : 'Try again', onclick: () => {
+      renderDigest('loading'); loadDigest(true);
+    } });
+    if (!ai.summary) {
+      return h('section', { class: 'dg-ai err', 'aria-label': 'AI summary' }, lbl(),
+        h('p', {}, h('b', { text: 'No AI summary right now. ' }), ai.error || '', ' Your task list below is complete.'), h('div', { class: 'acts' }, regen));
+    }
+    const s = ai.summary, when = timeOf(new Date(dg.data.generated_at));
+    return h('section', { class: 'dg-ai', 'aria-label': 'AI summary' },
+      lbl((ai.stale ? 'Earlier summary · ' : '') + 'Generated ' + when),
+      s.headline ? h('h3', { text: s.headline }) : null,
+      s.summary ? h('p', { text: s.summary }) : null,
+      s.priorities.length ? h('ol', {}, s.priorities.map(p => h('li', {},
+        h('b', {}, p.listing_id ? h('a', { href: '/listings/' + p.listing_id, 'data-nav': true, text: p.title }) : p.title),
+        p.detail ? h('span', { text: p.detail }) : null))) : null,
+      ai.error ? h('p', { class: 'fine', text: ai.error }) : null,
+      h('div', { class: 'acts' }, regen, h('span', { class: 'fine', text: 'Written by AI from the data below. Check details before acting.' })));
+  }
+
+  function taskList(tasks, emptyText) {
+    if (!tasks.length) return h('p', { class: 'dg-empty', text: emptyText });
+    return h('ul', { class: 'dg-list' }, tasks.map(t => h('li', {}, svg(KIND_ICON[t.kind] || KIND_ICON.listing),
+      h('span', { class: 'tx', text: t.text }),
+      t.listing_id ? h('a', { href: '/listings/' + t.listing_id, 'data-nav': true, text: 'Open', 'aria-label': 'Open property for: ' + t.text })
+        : t.kind === 'post' ? h('a', { href: '/calendar', 'data-nav': true, text: 'Calendar' }) : null)));
+  }
+
+  function renderDigest(aiState) {
+    const d = dg.data, f = d.facts, by = w => d.tasks.filter(t => t.when === w);
+    const overdue = by('overdue'), today = by('today'), tomorrow = by('tomorrow'), soon = by('soon');
+    const kpi = (label, v) => h('div', { class: 'kpi' }, h('div', { class: 'l', text: label }), h('div', { class: 'n', text: String(v) }));
+    const sec = (title, sub, body, cls) => h('section', { class: 'dg-sec' + (cls ? ' ' + cls : '') }, h('h3', {}, title, sub ? h('small', { text: sub }) : null), body);
+    const props = f.enquiries.by_property;
+    const enqTable = !props.length ? h('p', { class: 'dg-empty', text: 'No enquiries yet.' }) : h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl' },
+      h('thead', {}, h('tr', {}, h('th', { text: 'Property' }), h('th', { class: 'num', text: 'New' }), h('th', { class: 'num', text: 'Last 24 h' }),
+        h('th', { class: 'num', text: 'Viewings' }), h('th', { class: 'num', text: 'Open' }))),
+      h('tbody', {}, props.map(p => h('tr', {},
+        h('td', {}, h('a', { href: '/listings/' + p.listing_id, 'data-nav': true, text: p.property_id }), p.address ? h('div', { class: 'src', text: p.address }) : null),
+        h('td', { class: 'num', text: String(p.new) }), h('td', { class: 'num', text: String(p.last_24h) }),
+        h('td', { class: 'num', text: String(p.viewing_booked) }), h('td', { class: 'num', text: String(p.open) }))))));
+    $('digestBody').replaceChildren(
+      aiCard(d.ai, aiState),
+      h('div', { class: 'dg-kpis' }, kpi('Due today', overdue.length + today.length), kpi('Tomorrow', tomorrow.length),
+        kpi('New enquiries', f.enquiries.new), kpi('Enquiries, last 24 h', f.enquiries.last_24h)),
+      overdue.length ? sec('Overdue', `${overdue.length}`, taskList(overdue, ''), 'overdue') : null,
+      sec('Today', f.today.label, taskList(today, overdue.length ? 'Nothing else due today.' : 'Nothing due today.')),
+      sec('Tomorrow', f.tomorrow.label, taskList(tomorrow, 'Nothing scheduled for tomorrow yet.')),
+      sec('Enquiries by property', `${f.enquiries.open} open · ${f.enquiries.viewings_booked} viewing${f.enquiries.viewings_booked === 1 ? '' : 's'} booked`, enqTable),
+      soon.length ? sec('Listing gaps', 'fix when you can', taskList(soon, '')) : null);
+  }
+  $('digestBtn').onclick = openDigest;
+  $('digestClose').onclick = () => $('digestDialog').close();
+  $('digestDialog').addEventListener('close', () => { dg.seq++; $('digestBtn').setAttribute('aria-expanded', 'false'); });
+  $('digestDialog').addEventListener('click', e => {
+    if (e.target === $('digestDialog')) $('digestDialog').close(); // backdrop click
+    if (e.target.closest('a[data-nav]')) $('digestDialog').close();
+  });
+
   /* ---------- views & routing (/listings, /listings/:id, /calendar) ---------- */
   const VIEWS = { listings: { el: 'viewListings', title: 'Listings', nav: 'listings' }, calendar: { el: 'viewCalendar', title: 'Calendar', nav: 'calendar' },
     property: { el: 'viewProperty', title: 'Property', nav: 'listings' } };
