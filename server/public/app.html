@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Listings · Realtor AI</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700;800&display=swap">
+<link rel="stylesheet" href="/app.css">
+</head><body>
+<div class="shell">
+  <header class="topbar">
+    <button class="icon-btn menu-btn" id="menuBtn" type="button" aria-label="Open navigation" aria-controls="sidenav" aria-expanded="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+    </button>
+    <a class="logo" href="/listings"><span class="mark">RA</span><span>Realtor AI</span></a>
+    <div class="profile">
+      <button class="profile-btn" id="profileBtn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="profileMenu">
+        <span class="avatar" id="topAvatar" aria-hidden="true"></span>
+        <span class="profile-name" id="topName"></span>
+        <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5"/></svg>
+      </button>
+      <div class="menu" id="profileMenu" role="menu" hidden>
+        <div class="menu-head">
+          <span class="avatar lg" id="menuAvatar" aria-hidden="true"></span>
+          <div class="menu-id"><b id="menuName"></b><span id="menuEmail"></span></div>
+        </div>
+        <button type="button" role="menuitem" id="avatarUpload">Upload profile photo</button>
+        <button type="button" role="menuitem" id="avatarRemove" hidden>Remove profile photo</button>
+        <hr>
+        <a role="menuitem" href="/logout">Log out</a>
+      </div>
+      <input type="file" id="avatarInput" accept="image/jpeg,image/png,image/webp" hidden>
+    </div>
+  </header>
+
+  <nav class="sidenav" id="sidenav" aria-label="Main">
+    <ul>
+      <li><a href="/listings" aria-current="page">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M3.5 9.5h17M9 9.5v10"/></svg>
+        Listings</a></li>
+    </ul>
+  </nav>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <main class="main">
+    <div class="page-head">
+      <div>
+        <h1>Listings <span class="count" id="count"></span></h1>
+        <p class="sub">Properties you're preparing to sell. Click a cell to edit; changes save automatically.</p>
+      </div>
+      <div class="toolbar">
+        <label class="search"><span class="sr">Search listings</span>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></svg>
+          <input type="search" id="search" placeholder="Search" autocomplete="off">
+        </label>
+        <span class="save-state" id="saveState" aria-live="polite"></span>
+        <button class="btn primary" id="addBtn" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add listing</button>
+      </div>
+    </div>
+
+    <div class="grid-wrap" id="gridWrap">
+      <table class="grid" id="listingsGrid" role="grid" aria-label="Listings" aria-rowcount="0">
+        <thead><tr id="headRow"></tr></thead>
+        <tbody id="gridBody"></tbody>
+      </table>
+      <button class="add-row" id="addRow" type="button" hidden>+ Add listing</button>
+      <div class="empty" id="empty" hidden>
+        <h2>No listings yet</h2>
+        <p>Add the properties you're planning to sell. You can type details straight into the table.</p>
+        <div class="empty-acts">
+          <button class="btn primary" type="button" id="emptyAdd">Add your first listing</button>
+          <button class="btn" type="button" id="sampleAdd">Add 3 sample listings</button>
+        </div>
+      </div>
+      <p class="no-results" id="noResults" hidden>No listings match your search.</p>
+    </div>
+    <p class="loading" id="loading">Loading listings…</p>
+  </main>
+</div>
+
+<dialog class="modal" id="imgDialog" aria-labelledby="imgTitle">
+  <div class="modal-head">
+    <div><h2 id="imgTitle">Images</h2><p class="sub" id="imgSub"></p></div>
+    <button class="icon-btn" type="button" id="imgClose" aria-label="Close">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  </div>
+  <div class="drop" id="dropZone">
+    <p>Drag photos here, or</p>
+    <button class="btn primary" type="button" id="imgPick">Choose photos</button>
+    <input type="file" id="imgInput" accept="image/jpeg,image/png,image/webp" multiple hidden>
+    <p class="hint">JPEG, PNG or WebP. Up to 20 per listing. Large photos are resized to 1600 px.</p>
+  </div>
+  <p class="img-status" id="imgStatus" aria-live="polite"></p>
+  <ul class="gallery" id="gallery"></ul>
+  <div class="viewer" id="viewer" hidden>
+    <img id="viewerImg" alt="">
+    <button class="btn" type="button" id="viewerBack">Back to all photos</button>
+  </div>
+</dialog>
+
+<dialog class="modal small" id="confirmDialog" aria-labelledby="confirmTitle">
+  <h2 id="confirmTitle">Delete listing?</h2>
+  <p id="confirmText"></p>
+  <div class="modal-acts">
+    <button class="btn" type="button" id="confirmNo">Cancel</button>
+    <button class="btn danger" type="button" id="confirmYes">Delete</button>
+  </div>
+</dialog>
+
+<div class="toast" id="toast" role="status" hidden></div>
+<script src="/app.js"></script>
+</body></html>

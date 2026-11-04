@@ -80,17 +80,26 @@ test('logout ends the session', async () => {
   assert.equal((await get('/api/me', c)).status, 401);
 });
 
-test('studio requires a session; login page redirects once logged in', async () => {
-  const anon = await get('/');
-  assert.equal(anon.status, 302);
-  assert.equal(anon.headers.get('location'), '/login');
+test('app pages require a session; login page redirects once logged in', async () => {
+  for (const path of ['/', '/listings', '/studio']) {
+    const anon = await get(path);
+    assert.equal(anon.status, 302, path);
+    assert.equal(anon.headers.get('location'), '/login');
+  }
   const c = cookieOf(await post('/api/login', { email: 'aoife@example.com', password: 'correct horse' }));
-  const studio = await get('/', c);
+  const home = await get('/', c);
+  assert.equal(home.status, 302);
+  assert.equal(home.headers.get('location'), '/listings');
+  const app = await get('/listings', c);
+  assert.equal(app.status, 200);
+  assert.match(await app.text(), /id="listingsGrid"/);
+  assert.match(app.headers.get('content-security-policy'), /script-src|default-src 'self'/);
+  const studio = await get('/studio', c);
   assert.equal(studio.status, 200);
   assert.match(await studio.text(), /<title>Listing Studio<\/title>/);
   const lp = await get('/login', c);
   assert.equal(lp.status, 302);
-  assert.equal(lp.headers.get('location'), '/');
+  assert.equal(lp.headers.get('location'), '/listings');
   assert.equal((await get('/login')).status, 200);
   assert.equal((await get('/signup')).status, 200);
 });
@@ -107,7 +116,7 @@ test('POST APIs refuse non-JSON and cross-origin requests (CSRF)', async () => {
   assert.equal(cross.status, 403);
   const bad = await post('/api/login', '{not json');
   assert.equal(bad.status, 400);
-  const big = await post('/api/signup', { name: 'x'.repeat(20000), email: 'a@b.co', password: 'longenough' });
+  const big = await post('/api/signup', { name: 'x'.repeat(40000), email: 'a@b.co', password: 'longenough' });
   assert.equal(big.status, 413);
 });
 

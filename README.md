@@ -21,7 +21,7 @@ Tools for estate agents. The first one is **Listing Studio**.
 cd server && npm start
 ```
 
-You'll get a sign-up / log-in page first, then Listing Studio. See `server/README.md`.
+You'll get a sign-up / log-in page first, then the Listings table (an Airtable-style list of the properties you're selling). Listing Studio is at `/studio`. See `server/README.md`.
 
 **Without accounts:** no build step. Open `listing-studio/index.html` in a browser, or serve the folder:
 

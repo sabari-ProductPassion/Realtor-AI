@@ -1,26 +1,34 @@
 'use strict';
-/* HTTP app: auth API, login/signup pages, and Listing Studio behind a session. */
+/* HTTP app: auth API, listings API, the app shell (/listings) and Listing Studio (/studio), all behind a session. */
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const { openDb } = require('./db');
 const A = require('./auth');
+const L = require('./listings');
 
 const COOKIE = 'rai_session';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const MAX_BODY = 10 * 1024;
+const MAX_BODY = 32 * 1024;
+const MAX_IMAGE_BODY = 8 * 1024 * 1024; // base64 full image + thumbnail
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 
 const PAGE_CSP = "default-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; " +
-  "img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+  "img-src 'self' data: blob:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
-/* Files served from server/public, by URL path. Nothing else on disk is reachable. */
+/* Files served from server/public, by URL path. Nothing else on disk is reachable. `auth` = needs a session. */
 const PUBLIC_FILES = {
-  '/login': ['login.html', 'text/html; charset=utf-8'],
-  '/signup': ['signup.html', 'text/html; charset=utf-8'],
-  '/auth.css': ['auth.css', 'text/css; charset=utf-8'],
-  '/auth.js': ['auth.js', 'text/javascript; charset=utf-8']
+  '/login': { file: 'login.html', type: 'text/html; charset=utf-8', guestOnly: true },
+  '/signup': { file: 'signup.html', type: 'text/html; charset=utf-8', guestOnly: true },
+  '/listings': { file: 'app.html', type: 'text/html; charset=utf-8', auth: true },
+  '/auth.css': { file: 'auth.css', type: 'text/css; charset=utf-8' },
+  '/auth.js': { file: 'auth.js', type: 'text/javascript; charset=utf-8' },
+  '/app.css': { file: 'app.css', type: 'text/css; charset=utf-8' },
+  '/app.js': { file: 'app.js', type: 'text/javascript; charset=utf-8' }
 };
+const HOME = '/listings';
+
+const httpError = (status, message, extra = {}) => Object.assign(new Error(message), { status, ...extra });
 
 function createApp(opts = {}) {
   const db = openDb(opts.dbPath || ':memory:');
@@ -68,30 +76,31 @@ function createApp(opts = {}) {
     db.createSession(A.hashToken(token), userId, SESSION_TTL_MS);
     return sessionCookie(token, SESSION_TTL_MS / 1000);
   }
-  const publicUser = u => ({ id: u.id, email: u.email, name: u.name });
+  const publicUser = u => ({ id: u.id, email: u.email, name: u.name, has_avatar: !!u.has_avatar });
 
-  function readJson(req) {
+  function readJson(req, maxBytes = MAX_BODY) {
     return new Promise((resolve, reject) => {
-      const tooBig = () => Object.assign(new Error('Request body too large'), { status: 413, close: true });
-      if (Number(req.headers['content-length']) > MAX_BODY) return reject(tooBig());
+      const tooBig = () => httpError(413, 'Request body too large', { close: true });
+      if (Number(req.headers['content-length']) > maxBytes) return reject(tooBig());
       let size = 0, done = false; const chunks = [];
       req.on('data', c => {
         if (done) return;
         size += c.length;
-        if (size > MAX_BODY) { done = true; chunks.length = 0; reject(tooBig()); return; }
+        if (size > maxBytes) { done = true; chunks.length = 0; reject(tooBig()); return; }
         chunks.push(c);
       });
       req.on('end', () => {
-        try { const v = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); resolve(v && typeof v === 'object' ? v : {}); }
-        catch { reject(Object.assign(new Error('Invalid JSON'), { status: 400 })); }
+        if (done) return;
+        try { const v = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); resolve(v && typeof v === 'object' && !Array.isArray(v) ? v : {}); }
+        catch { reject(httpError(400, 'Invalid JSON')); }
       });
       req.on('error', reject);
     });
   }
 
-  /* POST APIs only accept JSON from this origin, which blocks cross-site form posts (CSRF). */
-  function checkPost(req, res) {
-    if (!String(req.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+  /* State-changing requests must come from this origin; POST bodies must be JSON. Blocks cross-site forms (CSRF). */
+  function checkUnsafe(req, res) {
+    if (req.method === 'POST' && !String(req.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
       json(res, 415, { error: 'Send JSON (Content-Type: application/json).' }); return false;
     }
     const origin = req.headers.origin;
@@ -109,8 +118,13 @@ function createApp(opts = {}) {
       res.end(buf);
     });
   }
+  function sendImage(res, mime, buf) {
+    res.writeHead(200, { 'Content-Type': mime, 'Content-Length': buf.length, 'Cache-Control': 'private, max-age=86400',
+      'Content-Security-Policy': "default-src 'none'; sandbox" });
+    res.end(buf);
+  }
 
-  /* ---------- API handlers ---------- */
+  /* ---------- auth handlers ---------- */
   async function signup(req, res) {
     const ip = clientIp(req);
     if (signupByIp.blocked(ip)) return json(res, 429, { error: 'Too many sign-ups from this network. Try again later.' });
@@ -148,17 +162,75 @@ function createApp(opts = {}) {
     json(res, 200, { user: publicUser(user) }, { 'Set-Cookie': startSession(user.id) });
   }
 
-  function logout(req, res) {
+  function endSession(req) {
     const t = readCookie(req, COOKIE);
     if (t) db.deleteSession(A.hashToken(t));
-    json(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie('', 0) });
   }
 
-  function me(req, res) {
-    const u = currentUser(req);
-    if (!u) return json(res, 401, { error: 'Not logged in.' });
-    json(res, 200, { user: publicUser(u) });
+  /* ---------- signed-in API: profile, listings, images ---------- */
+  async function avatarRoute(req, res, user) {
+    if (req.method === 'GET') {
+      const a = db.getAvatar(user.id);
+      return a ? sendImage(res, a.mime, a.data) : json(res, 404, { error: 'No profile photo.' });
+    }
+    if (req.method === 'DELETE') { db.setAvatar(user.id, null, null); return json(res, 200, { ok: true }); }
+    const body = await readJson(req, MAX_IMAGE_BODY);
+    const img = L.decodeImage(body.image, L.LIMITS.avatarBytes);
+    if (img.error) return json(res, img.status || 400, { error: img.error });
+    db.setAvatar(user.id, img.data, img.mime);
+    json(res, 200, { ok: true });
   }
+
+  async function listingsRoute(req, res, user, listingId) {
+    const m = req.method;
+    if (listingId === null) {
+      if (m === 'GET') return json(res, 200, { listings: db.listListings(user.id) });
+      const { value, errors } = L.validateListing(await readJson(req), { creating: true });
+      if (Object.keys(errors).length) return json(res, 400, { error: Object.values(errors)[0], fields: errors });
+      try { return json(res, 201, { listing: db.createListing(user.id, value) }); }
+      catch (e) { if (e.code === 'DUPLICATE') return json(res, 409, { error: e.message, fields: { property_id: e.message } }); throw e; }
+    }
+    if (!db.getListing(listingId, user.id)) return json(res, 404, { error: 'Listing not found.' });
+    if (m === 'GET') return json(res, 200, { listing: db.getListing(listingId, user.id) });
+    if (m === 'DELETE') { db.deleteListing(listingId, user.id); return json(res, 200, { ok: true }); }
+    const { value, errors } = L.validateListing(await readJson(req));
+    if (Object.keys(errors).length) return json(res, 400, { error: Object.values(errors)[0], fields: errors });
+    try { json(res, 200, { listing: db.updateListing(listingId, user.id, value) }); }
+    catch (e) { if (e.code === 'DUPLICATE') return json(res, 409, { error: e.message, fields: { property_id: e.message } }); throw e; }
+  }
+
+  async function imagesRoute(req, res, user, listingId, imageId, url) {
+    if (!db.getListing(listingId, user.id)) return json(res, 404, { error: 'Listing not found.' });
+    if (imageId === null) { // POST: upload
+      if (db.countImages(listingId) >= L.LIMITS.maxImages) return json(res, 400, { error: `A listing can have up to ${L.LIMITS.maxImages} images.` });
+      const body = await readJson(req, MAX_IMAGE_BODY);
+      const full = L.decodeImage(body.image, L.LIMITS.imageBytes);
+      if (full.error) return json(res, full.status || 400, { error: full.error });
+      const thumb = L.decodeImage(body.thumb, L.LIMITS.thumbBytes);
+      if (thumb.error) return json(res, thumb.status || 400, { error: 'Thumbnail: ' + thumb.error });
+      if (thumb.mime !== 'image/jpeg') return json(res, 400, { error: 'Thumbnail must be a JPEG.' });
+      const id = db.addImage(listingId, full.mime, full.data, thumb.data);
+      return json(res, 201, { id, listing: db.getListing(listingId, user.id) });
+    }
+    if (req.method === 'DELETE') {
+      if (!db.deleteImage(imageId, listingId, user.id)) return json(res, 404, { error: 'Image not found.' });
+      return json(res, 200, { listing: db.getListing(listingId, user.id) });
+    }
+    const img = db.getImage(imageId, listingId, user.id);
+    if (!img) return json(res, 404, { error: 'Image not found.' });
+    const thumb = url.searchParams.get('size') === 'thumb';
+    sendImage(res, thumb ? 'image/jpeg' : img.mime, thumb ? img.thumb : img.data);
+  }
+
+  /* [method list, pattern, handler(req, res, user, params, url)] for signed-in routes. */
+  const AUTHED = [
+    [['GET'], /^\/api\/me$/, (req, res, u) => json(res, 200, { user: publicUser(u) })],
+    [['GET', 'POST', 'DELETE'], /^\/api\/me\/avatar$/, avatarRoute],
+    [['GET', 'POST'], /^\/api\/listings$/, (req, res, u) => listingsRoute(req, res, u, null)],
+    [['GET', 'PATCH', 'DELETE'], /^\/api\/listings\/(\d{1,12})$/, (req, res, u, p) => listingsRoute(req, res, u, +p[1])],
+    [['POST'], /^\/api\/listings\/(\d{1,12})\/images$/, (req, res, u, p, url) => imagesRoute(req, res, u, +p[1], null, url)],
+    [['GET', 'DELETE'], /^\/api\/listings\/(\d{1,12})\/images\/(\d{1,12})$/, (req, res, u, p, url) => imagesRoute(req, res, u, +p[1], +p[2], url)]
+  ];
 
   /* ---------- router ---------- */
   async function handle(req, res) {
@@ -167,30 +239,43 @@ function createApp(opts = {}) {
     const p = url.pathname, m = req.method;
 
     if (p.startsWith('/api/')) {
-      if (p === '/api/me' && m === 'GET') return me(req, res);
-      const routes = { '/api/signup': signup, '/api/login': login, '/api/logout': logout };
-      if (!routes[p]) return json(res, 404, { error: 'Not found.' });
-      if (m !== 'POST') return json(res, 405, { error: 'Method not allowed.' }, { Allow: 'POST' });
-      if (!checkPost(req, res)) return;
-      return routes[p](req, res);
+      const open = { '/api/signup': signup, '/api/login': login };
+      if (open[p] || p === '/api/logout') {
+        if (m !== 'POST') return json(res, 405, { error: 'Method not allowed.' }, { Allow: 'POST' });
+        if (!checkUnsafe(req, res)) return;
+        if (p === '/api/logout') { endSession(req); return json(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie('', 0) }); }
+        return open[p](req, res);
+      }
+      for (const [methods, re, fn] of AUTHED) {
+        const match = re.exec(p);
+        if (!match) continue;
+        if (!methods.includes(m)) return json(res, 405, { error: 'Method not allowed.' }, { Allow: methods.join(', ') });
+        if (m !== 'GET' && !checkUnsafe(req, res)) return;
+        const user = currentUser(req);
+        if (!user) return json(res, 401, { error: 'Not logged in.' });
+        return fn(req, res, user, match, url);
+      }
+      return json(res, 404, { error: 'Not found.' });
     }
 
     if (m !== 'GET' && m !== 'HEAD') { res.writeHead(405, { Allow: 'GET, HEAD' }); return res.end(); }
 
-    if (p === '/' || p === '/index.html') {
+    if (p === '/' || p === '/index.html') return redirect(res, currentUser(req) ? HOME : '/login');
+    if (p === '/studio') {
       if (!currentUser(req)) return redirect(res, '/login');
       return sendFile(res, studioPath, 'text/html; charset=utf-8', { 'Cache-Control': 'no-store' });
     }
     if (p === '/logout') {
-      const t = readCookie(req, COOKIE);
-      if (t) db.deleteSession(A.hashToken(t));
+      endSession(req);
       res.writeHead(302, { Location: '/login', 'Set-Cookie': sessionCookie('', 0), 'Cache-Control': 'no-store' });
       return res.end();
     }
     const f = PUBLIC_FILES[p];
     if (f) {
-      if ((p === '/login' || p === '/signup') && currentUser(req)) return redirect(res, '/');
-      return sendFile(res, path.join(PUBLIC_DIR, f[0]), f[1], { 'Content-Security-Policy': PAGE_CSP });
+      if (f.guestOnly && currentUser(req)) return redirect(res, HOME);
+      if (f.auth && !currentUser(req)) return redirect(res, '/login');
+      return sendFile(res, path.join(PUBLIC_DIR, f.file), f.type,
+        { 'Content-Security-Policy': PAGE_CSP, ...(f.auth ? { 'Cache-Control': 'no-store' } : {}) });
     }
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('Not found');
   }
