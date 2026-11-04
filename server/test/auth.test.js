@@ -94,6 +94,7 @@ test('app pages require a session; login page redirects once logged in', async (
   assert.equal(app.status, 200);
   assert.match(await app.text(), /id="listingsGrid"/);
   assert.match(app.headers.get('content-security-policy'), /script-src|default-src 'self'/);
+  assert.equal((await get('/studio?listing=42', c)).status, 200);
   const studio = await get('/studio', c);
   assert.equal(studio.status, 200);
   assert.match(await studio.text(), /<title>Listing Studio<\/title>/);

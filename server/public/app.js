@@ -17,6 +17,8 @@
     { key: 'seller_phone', label: 'Seller contact number', type: 'text', icon: '☎', width: 196 }
   ];
   const COL = Object.fromEntries(COLS.map(c => [c.key, c]));
+  const ROW_W = 136; // row number + delete + Make post (keep in sync with .c-pid left in app.css)
+  const studioUrl = id => '/studio?listing=' + encodeURIComponent(id);
 
   /* ---------- state ---------- */
   let listings = [], view = [], query = '', sort = { key: null, dir: 1 };
@@ -111,11 +113,12 @@
     s.innerHTML = path; return s;
   }
   const ICON_TRASH = '<path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/>';
+  const ICON_POST = '<rect x="4" y="4" width="16" height="16" rx="4.5"/><circle cx="12" cy="12" r="3.6"/><circle cx="16.6" cy="7.4" r=".6" fill="currentColor"/>';
   const ICON_CLIP = '<path d="M8 12.5l5.5-5.5a3 3 0 014.2 4.2l-7 7a5 5 0 01-7-7l6.5-6.5"/>';
 
   function renderHead() {
     const tr = $('headRow'); tr.innerHTML = '';
-    const rn = document.createElement('th'); rn.className = 'c-row'; rn.style.width = '56px';
+    const rn = document.createElement('th'); rn.className = 'c-row'; rn.style.width = ROW_W + 'px';
     rn.innerHTML = '<span class="sr">Row</span>'; tr.appendChild(rn);
     COLS.forEach(c => {
       const th = document.createElement('th');
@@ -177,7 +180,12 @@
     view.forEach((l, i) => {
       const tr = document.createElement('tr'); tr.dataset.id = l.id; tr.setAttribute('aria-rowindex', i + 2);
       const rn = document.createElement('td'); rn.className = 'c-row';
-      rn.innerHTML = '<div class="rownum"><span class="n"></span><button type="button" class="icon-btn del" tabindex="-1"></button></div>';
+      rn.innerHTML = '<div class="rownum"><span class="slot"><span class="n"></span><button type="button" class="icon-btn del" tabindex="-1"></button></span>' +
+        '<a class="post" tabindex="-1"></a></div>';
+      const post = rn.querySelector('.post');
+      post.href = studioUrl(l.id); post.append(svg(ICON_POST), document.createTextNode('Make post'));
+      post.setAttribute('aria-label', `Make an Instagram post for ${l.property_id}`);
+      post.title = 'Open Listing Studio with this listing (Ctrl+Enter on any cell in the row)';
       rn.querySelector('.n').textContent = i + 1;
       const del = rn.querySelector('.del'); del.appendChild(svg(ICON_TRASH));
       del.setAttribute('aria-label', 'Delete listing ' + l.property_id); del.title = 'Delete listing';
@@ -352,6 +360,7 @@
       if (!atEnd) { e.preventDefault(); move(0, e.shiftKey ? -1 : 1); }
       return;
     }
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); location.href = studioUrl(active.id); return; }
     if (e.key === 'Enter' || e.key === 'F2') { e.preventDefault(); startEdit(); return; }
     if (e.key === 'Escape') { e.preventDefault(); active = null; paintActive(false); return; }
     if ((e.key === 'Delete' || e.key === 'Backspace') && c.type !== 'images' && c.key !== 'property_id') {

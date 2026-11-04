@@ -25,7 +25,8 @@ Open http://127.0.0.1:3000. Signed-out visitors are sent to `/login`. After sign
   - Images: click the Images cell to add, view or remove photos (JPEG/PNG/WebP, up to 20 per listing, resized to 1600 px in the browser).
   - Click a column header to sort it (ascending, descending, off). Search filters by ID, address, seller, features or price.
   - Each agent sees only their own listings.
-- Listing Studio is still at `/studio`.
+  - **Make post** (on each row, or Ctrl/⌘+Enter on any cell in the row) opens Listing Studio at `/studio?listing=<id>`. It fills in the address, price, beds, baths and area, uses your name as the agent, loads the listing's photos (up to 8) and adds the key features to the caption. Your phone and company name aren't stored on your account yet, so add them in step 4 or pick a saved brand kit.
+- Listing Studio is also at `/studio` on its own (sample data).
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
@@ -49,7 +50,7 @@ npm test
 | `GET /login`, `GET /signup` | Auth pages (redirect to `/` if already signed in) |
 | `GET /` | Redirects to `/listings` (or `/login`) |
 | `GET /listings` | App shell with the listings table |
-| `GET /studio` | Listing Studio |
+| `GET /studio` | Listing Studio (`?listing=<id>` fills it from that listing) |
 | `GET /logout` | End the session, back to `/login` |
 | `POST /api/signup` | `{name, email, password}`. Creates the account and signs in (201) |
 | `POST /api/login` | `{email, password}`. Signs in (200) or 401 |

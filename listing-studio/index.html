@@ -88,12 +88,14 @@ input[type=datetime-local]{width:100%;font:inherit;color:var(--ink);background:v
 .chip.done{background:var(--line);color:var(--muted)}
 .acct{display:flex;gap:12px;align-items:center;font-size:13px;color:var(--muted)}
 .acct a{color:var(--accent);font-weight:600}
+.top p.from{color:var(--accent);font-weight:600;margin-top:4px}
 </style>
 
 <div class="top">
   <div>
     <h1>Listing Studio</h1>
     <p>Instagram carousel posts for property listings. 1080 × 1350 px, 4:5.</p>
+    <p class="from" id="fromListing" hidden></p>
   </div>
   <div class="acct" id="acct" hidden><a href="/listings">← Listings</a><span id="acctName"></span><a href="/logout">Log out</a></div>
 </div>
@@ -764,6 +766,7 @@ $('accentColor').addEventListener('input', e => { S.d.accentColor = e.target.val
 /* sheet import */
 function applyRow(i){
   const r = S.rows[i]; if (!r) return;
+  S.d.features = []; // sheet rows have no key features column
   for (const k of ['address','price','beds','baths','area','status','open','agent','phone','brand']){
     if (r[k] !== undefined && (r[k] !== '' || k === 'open' || k === 'status')) S.d[k] = r[k];
   }
@@ -869,12 +872,42 @@ $('btnZip').onclick = async () => {
   $('btnZip').disabled = false;
 };
 
+/* ---------- load a listing from the Realtor AI backend (/studio?listing=ID) ---------- */
+const LISTING_ID = /^https?:$/.test(location.protocol) ? (/^\d{1,12}$/.exec(new URLSearchParams(location.search).get('listing') || '') || [null])[0] : null;
+async function fetchListing(id){
+  const get = async url => { const r = await fetch(url, { credentials: 'same-origin' }); if (!r.ok) throw new Error(r.status === 404 ? 'That listing was not found.' : 'Could not load the listing.'); return r.json(); };
+  const [{ listing: l }, me] = await Promise.all([get('/api/listings/' + id), get('/api/me').catch(() => null)]);
+  const eur = new Intl.NumberFormat('en-IE', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 });
+  const num = v => v === null || v === undefined ? '' : String(Number(v.toFixed ? v.toFixed(1) : v));
+  return {
+    l,
+    d: { address: l.address || '', price: l.price === null ? '' : eur.format(l.price), beds: num(l.bedrooms), baths: num(l.bathrooms),
+         area: l.area_sqm === null ? '' : num(l.area_sqm) + ' m²', features: l.features || [], status: 'Just Listed', open: '',
+         agent: me && me.user ? me.user.name : '', phone: '', brand: '' },
+    photos: l.images.slice(0, MAX_PHOTOS).map(iid => ({ src: `/api/listings/${l.id}/images/${iid}` }))
+  };
+}
+
 /* boot */
 (async function boot(){
   buildTemplatePicker();
-  $('sheetText').value = SAMPLE_SHEET;
-  Object.assign(S.d, { brand: 'Harbour & Hill Estates' });
-  loadSheet(SAMPLE_SHEET);
+  let fromListing = null;
+  if (LISTING_ID){
+    try { fromListing = await fetchListing(LISTING_ID); }
+    catch (e){ toast(e.message + ' Showing sample data.'); }
+  }
+  if (fromListing){
+    Object.assign(S.d, fromListing.d);
+    syncFieldsFromState();
+    $('sheetText').value = '';
+    $('fromListing').textContent = `Post for ${fromListing.l.property_id}${fromListing.l.address ? ' · ' + fromListing.l.address : ''}`;
+    $('fromListing').hidden = false;
+    document.title = `${fromListing.l.property_id} · Listing Studio`;
+  } else {
+    $('sheetText').value = SAMPLE_SHEET;
+    Object.assign(S.d, { brand: 'Harbour & Hill Estates' });
+    loadSheet(SAMPLE_SHEET);
+  }
   $('sheetBox').open = false;
   try {
     await Promise.all([
@@ -884,7 +917,13 @@ $('btnZip').onclick = async () => {
     ]);
   } catch (e) {}
   S.photos = [];
-  await addPhotoSources([0, 1, 2, 3].map(v => ({ src: sampleArt(v) })));
+  if (fromListing){
+    if (fromListing.photos.length) await addPhotoSources(fromListing.photos);
+    else renderPhotoList();
+    $('caption').value = buildCaption(S.d);
+    const missing = [!S.d.phone && 'your phone', !S.d.brand && 'company name'].filter(Boolean);
+    toast(`Loaded ${fromListing.l.property_id}.` + (missing.length ? ` Add ${missing.join(' and ')} in step 4, or pick a saved brand kit.` : ''));
+  } else await addPhotoSources([0, 1, 2, 3].map(v => ({ src: sampleArt(v) })));
   renderMain(); renderThumbs();
   const hint = $('exportHint');
   hint.textContent = 'Photos and logos stay in your browser. Sample art is placeholder only.';
@@ -963,6 +1002,7 @@ function buildCaption(d){
   l.push(`${d.status || 'Just Listed'} · ${d.address || 'Property address'}`);
   if (d.price) l.push(d.price + (f.length ? ' · ' + f.join(' · ') : ''));
   if (d.open) l.push('Open house: ' + d.open);
+  if (d.features && d.features.length) l.push('Features: ' + d.features.join(' · '));
   l.push('');
   const who = [d.agent, d.phone].filter(Boolean).join(' on ');
   if (who) l.push('Enquiries: ' + who + (d.brand ? ' at ' + d.brand : ''));

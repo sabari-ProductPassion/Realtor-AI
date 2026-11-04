@@ -11,6 +11,11 @@ Open `index.html` in a browser; no build step. Dependencies: JSZip (CDN) and Goo
 - `slideList()` / `drawSlide()`: cover + one slide per extra photo + contact
 - UI wiring, export (PNG / ZIP through `saveFile`), brand kits (localStorage `ls.kits`), caption builder, schedule queue (in memory)
 
+## Backend integration (only when served by `server/`, i.e. over http/https)
+- An account bar (`#acct`) appears from `GET /api/me`.
+- `/studio?listing=<id>`: `fetchListing()` loads `/api/listings/<id>` plus its images into `S.d` / `S.photos` (same origin, so canvases stay exportable) and skips the sample sheet. `S.d.features` (key features) only feeds the caption.
+- When the file is opened directly, none of this runs.
+
 ## Conventions
 - To add a template: create an object like `T1`, push it to `TEMPLATES`; the picker and thumbnails build themselves.
 - All drawing is canvas, so exports match the preview exactly. Keep text fitting via `fit()` / `wrapLines()`.
