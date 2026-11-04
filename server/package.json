@@ -1,0 +1,11 @@
+{
+  "name": "realtor-ai-server",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Accounts, login and hosting for Realtor AI tools",
+  "engines": { "node": ">=22.5" },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning src/server.js",
+    "test": "node --disable-warning=ExperimentalWarning --test \"test/*.test.js\""
+  }
+}

@@ -86,6 +86,8 @@ input[type=datetime-local]{width:100%;font:inherit;color:var(--ink);background:v
 .chip{font-size:11px;font-weight:700;padding:2px 8px;border-radius:99px;background:var(--soft);color:var(--accent);justify-self:end}
 .chip.due{background:var(--warn);color:#fff}
 .chip.done{background:var(--line);color:var(--muted)}
+.acct{display:flex;gap:12px;align-items:center;font-size:13px;color:var(--muted)}
+.acct a{color:var(--accent);font-weight:600}
 </style>
 
 <div class="top">
@@ -93,6 +95,7 @@ input[type=datetime-local]{width:100%;font:inherit;color:var(--ink);background:v
     <h1>Listing Studio</h1>
     <p>Instagram carousel posts for property listings. 1080 × 1350 px, 4:5.</p>
   </div>
+  <div class="acct" id="acct" hidden><span id="acctName"></span><a href="/logout">Log out</a></div>
 </div>
 
 <div class="app">
@@ -1037,6 +1040,12 @@ $('csvBtn').onclick = () => {
   });
   saveFile('instagram-schedule.csv', rows.map(r => r.map(csvCell).join(',')).join('\r\n'));
 };
+
+/* account bar: only when served by the Realtor AI backend (not when opened as a file) */
+if (/^https?:$/.test(location.protocol)) fetch('/api/me', { credentials: 'same-origin' })
+  .then(r => r.ok ? r.json() : null)
+  .then(j => { if (j && j.user){ $('acctName').textContent = 'Signed in as ' + j.user.name; $('acct').hidden = false; } })
+  .catch(() => {});
 
 /* init */
 renderKitSel();

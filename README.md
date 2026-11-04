@@ -15,7 +15,15 @@ Tools for estate agents. The first one is **Listing Studio**.
 
 ### Run it
 
-No build step. Open `listing-studio/index.html` in a browser, or serve the folder:
+**With accounts (recommended):** run the server (Node 22.5+, no dependencies) and open http://127.0.0.1:3000.
+
+```bash
+cd server && npm start
+```
+
+You'll get a sign-up / log-in page first, then Listing Studio. See `server/README.md`.
+
+**Without accounts:** no build step. Open `listing-studio/index.html` in a browser, or serve the folder:
 
 ```bash
 python3 -m http.server 8000 --directory listing-studio

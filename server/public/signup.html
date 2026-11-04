@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Create account · Realtor AI</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600;700;800&display=swap">
+<link rel="stylesheet" href="/auth.css">
+</head><body>
+<main class="card">
+  <div class="brand"><div class="mark">RA</div><div><b>Realtor AI</b><span>Listing Studio</span></div></div>
+  <h1>Create your account</h1>
+  <p class="sub">Build Instagram posts for your listings in minutes.</p>
+  <form id="authForm" data-mode="signup" novalidate>
+    <div class="alert" id="formErr" role="alert"></div>
+    <div class="field">
+      <label for="name">Full name</label>
+      <input type="text" id="name" name="name" autocomplete="name" maxlength="100" required>
+      <p class="ferr" id="name-err"></p>
+    </div>
+    <div class="field">
+      <label for="email">Email</label>
+      <input type="email" id="email" name="email" autocomplete="email" required>
+      <p class="ferr" id="email-err"></p>
+    </div>
+    <div class="field">
+      <label for="password">Password</label>
+      <div class="pw"><input type="password" id="password" name="password" autocomplete="new-password" minlength="8" required aria-describedby="pw-hint">
+        <button type="button" class="toggle" aria-controls="password" aria-pressed="false">Show</button></div>
+      <p class="hint" id="pw-hint">At least 8 characters.</p>
+      <p class="ferr" id="password-err"></p>
+    </div>
+    <button class="primary" type="submit">Create account</button>
+  </form>
+  <p class="alt">Already have an account? <a href="/login">Log in</a></p>
+</main>
+<script src="/auth.js"></script>
+</body></html>
