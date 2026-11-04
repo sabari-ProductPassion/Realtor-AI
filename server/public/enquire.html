@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Enquire about this property</title>
+<meta name="robots" content="noindex">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700;800&display=swap">
+<link rel="stylesheet" href="/enquire.css">
+</head><body>
+<main class="wrap">
+  <article class="card" id="card" hidden>
+    <div class="photo" id="photo"></div>
+    <div class="body">
+      <p class="ber" id="ber" hidden></p>
+      <h1 id="addr"></h1>
+      <p class="price" id="price"></p>
+      <p class="facts" id="facts"></p>
+      <ul class="feats" id="feats"></ul>
+      <p class="desc" id="desc"></p>
+    </div>
+  </article>
+  <section class="card form-card" id="formCard" hidden aria-labelledby="formTitle">
+    <h2 id="formTitle">Request a viewing</h2>
+    <p class="sub" id="agentLine"></p>
+    <form id="form" novalidate>
+      <label>Your name<input name="name" type="text" autocomplete="name" maxlength="120" required><span class="err" id="name-err"></span></label>
+      <label>Email<input name="email" type="email" autocomplete="email" maxlength="254"><span class="err" id="email-err"></span></label>
+      <label>Phone<input name="phone" type="tel" autocomplete="tel" maxlength="40"><span class="err" id="phone-err"></span></label>
+      <label>Message<textarea name="message" rows="4" maxlength="2000" placeholder="When would suit you for a viewing?"></textarea><span class="err" id="message-err"></span></label>
+      <label class="hp" aria-hidden="true">Website<input name="website" type="text" tabindex="-1" autocomplete="off"></label>
+      <p class="alert" id="formErr" role="alert"></p>
+      <button type="submit">Send enquiry</button>
+      <p class="fine">Your details go only to the agent for this property.</p>
+    </form>
+    <div class="done" id="done" hidden role="status"><h2>Thanks, we've got your enquiry</h2><p>The agent will be in touch about a viewing.</p></div>
+  </section>
+  <p class="gone" id="gone" hidden>This enquiry link is no longer active. Please contact the agent directly.</p>
+</main>
+<script src="/enquire.js"></script>
+</body></html>

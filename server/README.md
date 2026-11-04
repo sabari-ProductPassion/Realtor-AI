@@ -27,6 +27,15 @@ Open http://127.0.0.1:3000. Signed-out visitors are sent to `/login`. After sign
   - Each agent sees only their own listings.
   - **Make post** (on each row, or Ctrl/⌘+Enter on any cell in the row) opens Listing Studio at `/studio?listing=<id>`. It fills in the address, price, beds, baths and area, uses your name as the agent, loads the listing's photos (up to 8) and adds the key features to the caption. Your phone and company name aren't stored on your account yet, so add them in step 4 or pick a saved brand kit.
 - Listing Studio is also at `/studio` on its own (sample data).
+- **Property page** (`/listings/<id>`): click a Property ID in the table, or press Shift+Enter on a row.
+  - **Photos** at the top. Click one to view it, or "Show all" to manage them.
+  - **Header:** address, **BER** badge (click it to change), guide price, beds, baths and area, key features, and an editable description that saves when you click away.
+  - **Social post insights:** totals for views, likes, comments, saves and shares, plus a table of this property's posts. Instagram isn't connected, so you type each post's numbers from Instagram Insights.
+  - **Enquiries:** everyone interested in the property, with source, received time, a status you can change (New, Contacted, Viewing booked, Closed) and the last email sent. Filter by status, add one by hand, or delete. Tick people and choose **Email … about a viewing** to send each a personalised email (`{first_name}`, `{address}`, `{agent_name}`). People without an email address are skipped, and a successful send moves them from New to Contacted.
+  - **Sidebar:**
+    - **Seller:** name, phone and email, with Call/Email links and Edit.
+    - **Buyer enquiry form:** creates a public link (`/enquire/<code>`) showing the photo, address, price, BER, features and description, plus a viewing request form. Submissions arrive as enquiries. Seller details are never shown. You can turn the link off at any time.
+    - **Listing facts.**
 - **Calendar** (`/calendar`): posts you schedule in Listing Studio (step 5, **Add to schedule**) are saved to your account and appear here.
   - Month, week and day views, with Today and previous/next buttons. The view you pick is remembered.
   - Each post shows its time, Property ID and address. Posts that are past their time and not marked as posted are flagged in red.
@@ -43,6 +52,10 @@ Open http://127.0.0.1:3000. Signed-out visitors are sent to `/login`. After sign
 | `DB_PATH` | `server/data/realtor-ai.db` | SQLite file (git-ignored) |
 | `COOKIE_SECURE` | off | Set `1` in production behind HTTPS so the session cookie is `Secure` |
 | `TRUST_PROXY` | off | Set `1` behind a reverse proxy so rate limits use `X-Forwarded-For` |
+| `RESEND_API_KEY` | unset | API key from [Resend](https://resend.com). Turns on real email sending |
+| `MAIL_FROM` | unset | Sender address on a domain verified in Resend, e.g. `Harbour & Hill <viewings@harbourhill.ie>` |
+
+Without `RESEND_API_KEY` and `MAIL_FROM`, viewing emails aren't delivered. They're saved to an outbox (and printed in the server log), and the app says so. The "Open in my email app" button always works.
 
 ## Test
 
@@ -60,6 +73,8 @@ npm test
 | `GET /listings` | App shell with the listings table |
 | `GET /studio` | Listing Studio (`?listing=<id>` fills it from that listing) |
 | `GET /calendar` | App shell, Calendar view |
+| `GET /listings/:id` | App shell, property page |
+| `GET /enquire/:code` | Public enquiry form (no login) |
 | `GET /logout` | End the session, back to `/login` |
 | `POST /api/signup` | `{name, email, password}`. Creates the account and signs in (201) |
 | `POST /api/login` | `{email, password}`. Signs in (200) or 401 |
@@ -75,6 +90,13 @@ npm test
 | `POST /api/posts` | `{scheduled_at, listing_id?, property_id?, address?, caption?, handle?, image?}`. With `listing_id`, the ID and address default to the listing's |
 | `GET/PATCH/DELETE /api/posts/:id` | Read, update (`status` scheduled/posted, `scheduled_at`, caption, handle), delete |
 | `GET /api/posts/:id/image` | The post's picture, or the listing's cover thumbnail |
+| `GET /api/posts?listing_id=` | Posts for one listing. PATCH a post with `views`, `likes`, `comments`, `saves`, `shares` to record stats |
+| `GET/POST /api/listings/:id/enquiries` | List, or add one by hand (`name` + `email` or `phone`, `message`, `source`) |
+| `PATCH/DELETE /api/enquiries/:id` | Update (e.g. `status`) or delete |
+| `POST /api/listings/:id/enquiries/email` | `{enquiry_ids, subject, body}`. Sends one email per enquiry; returns each result (`sent`/`outbox`/`failed`/`skipped`) |
+| `POST/DELETE /api/listings/:id/enquiry-link` | Create (or return) / turn off the public enquiry link |
+| `GET /api/mail` | Whether email sending is configured |
+| `GET /api/public/listings/:code` (+ `/photo`), `POST …/enquiries` | Public form data and submission (no login; rate limited to 5 per 10 min per IP; hidden honeypot field) |
 
 All listing and image routes require a session, and they only reach listings that belong to the signed-in agent. Anyone else's listing returns 404.
 
@@ -86,8 +108,10 @@ All listing and image routes require a session, and they only reach listings tha
 - Rate limits (in memory): 5 failed logins per email and 20 per IP every 15 minutes, and 10 sign-ups per IP per hour.
 - CSRF: POST APIs accept only `application/json` from the same origin.
 - Pages send a strict Content-Security-Policy. Only files on a whitelist are served.
+- The public enquiry page shows only marketing details (never seller info), uses unguessable 16-character codes that can be turned off, and accepts same-origin JSON only.
+- Viewing emails go out one per recipient (no shared To/CC), with the subject's line breaks stripped and Reply-To set to the agent.
 - Uploaded images are checked against their real file signature (JPEG/PNG/WebP only, never SVG), stored in SQLite, and served with a sandboxing CSP.
 
 ## Not yet built
 
-Password reset and email verification (both need an email provider), "remember me" options, and account settings. Rate limits reset when the server restarts.
+Password reset and email verification (the email provider above could power them), Instagram API for real post insights, "remember me" options, and account settings. Rate limits reset when the server restarts.

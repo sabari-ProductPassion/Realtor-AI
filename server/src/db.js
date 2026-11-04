@@ -64,11 +64,48 @@ function openDb(dbPath) {
       updated_at   INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS scheduled_posts_user_time ON scheduled_posts(user_id, scheduled_at);
+    CREATE TABLE IF NOT EXISTS enquiries (
+      id                INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id           INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      listing_id        INTEGER NOT NULL REFERENCES listings(id) ON DELETE CASCADE,
+      name              TEXT NOT NULL,
+      email             TEXT NOT NULL DEFAULT '',
+      phone             TEXT NOT NULL DEFAULT '',
+      message           TEXT NOT NULL DEFAULT '',
+      source            TEXT NOT NULL DEFAULT 'other',
+      status            TEXT NOT NULL DEFAULT 'new',
+      last_emailed_at   INTEGER,
+      last_email_status TEXT,
+      created_at        INTEGER NOT NULL,
+      updated_at        INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS enquiries_listing ON enquiries(user_id, listing_id, created_at);
+    CREATE TABLE IF NOT EXISTS email_log (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      listing_id INTEGER REFERENCES listings(id) ON DELETE SET NULL,
+      enquiry_id INTEGER REFERENCES enquiries(id) ON DELETE SET NULL,
+      to_email   TEXT NOT NULL,
+      subject    TEXT NOT NULL,
+      body       TEXT NOT NULL,
+      status     TEXT NOT NULL,
+      error      TEXT,
+      created_at INTEGER NOT NULL
+    );
   `);
   /* Columns added after the first release. */
   const userCols = db.prepare('PRAGMA table_info(users)').all().map(c => c.name);
   if (!userCols.includes('avatar')) db.exec('ALTER TABLE users ADD COLUMN avatar BLOB');
   if (!userCols.includes('avatar_mime')) db.exec('ALTER TABLE users ADD COLUMN avatar_mime TEXT');
+  const addCols = (table, defs) => {
+    const have = db.prepare(`PRAGMA table_info(${table})`).all().map(c => c.name);
+    for (const [name, def] of defs) if (!have.includes(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${def}`);
+  };
+  addCols('listings', [['ber', "TEXT NOT NULL DEFAULT ''"], ['seller_email', "TEXT NOT NULL DEFAULT ''"],
+    ['description', "TEXT NOT NULL DEFAULT ''"], ['enquiry_token', 'TEXT']]);
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS listings_enquiry_token ON listings(enquiry_token)');
+  addCols('scheduled_posts', [['views', 'INTEGER'], ['likes', 'INTEGER'], ['comments', 'INTEGER'], ['saves', 'INTEGER'],
+    ['shares', 'INTEGER'], ['stats_updated_at', 'INTEGER']]);
 
   const q = {
     insertUser: db.prepare('INSERT INTO users (email, name, password_hash, created_at) VALUES (?, ?, ?, ?)'),
@@ -96,10 +133,11 @@ function openDb(dbPath) {
     /* Scheduled posts show the linked listing's current Property ID; address is what the post was made with. */
     listPosts: db.prepare(`SELECT p.id, l.id AS listing_id, COALESCE(l.property_id, p.property_id) AS property_id,
         CASE WHEN p.address = '' THEN COALESCE(l.address, '') ELSE p.address END AS address,
-        p.scheduled_at, p.caption, p.handle, p.status,
+        p.scheduled_at, p.caption, p.handle, p.status, p.views, p.likes, p.comments, p.saves, p.shares, p.stats_updated_at,
         (p.image IS NOT NULL OR EXISTS (SELECT 1 FROM listing_images i WHERE i.listing_id = l.id)) AS has_image
       FROM scheduled_posts p LEFT JOIN listings l ON l.id = p.listing_id AND l.user_id = p.user_id
-      WHERE p.user_id = ? AND p.scheduled_at >= ? AND p.scheduled_at < ? ORDER BY p.scheduled_at, p.id`),
+      WHERE p.user_id = ? AND p.scheduled_at >= ? AND p.scheduled_at < ? AND (? IS NULL OR p.listing_id = ?)
+      ORDER BY p.scheduled_at, p.id`),
     getPostRow: db.prepare('SELECT id, scheduled_at FROM scheduled_posts WHERE id = ? AND user_id = ?'),
     insertPost: db.prepare(`INSERT INTO scheduled_posts (user_id, listing_id, property_id, address, scheduled_at, caption, handle, status, image, created_at, updated_at)
                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
@@ -108,11 +146,23 @@ function openDb(dbPath) {
     postListingCover: db.prepare(`SELECT i.thumb FROM scheduled_posts p JOIN listings l ON l.id = p.listing_id AND l.user_id = p.user_id
                                   JOIN listing_images i ON i.listing_id = l.id WHERE p.id = ? AND p.user_id = ? ORDER BY i.id LIMIT 1`),
     deleteImage: db.prepare(`DELETE FROM listing_images WHERE id = ? AND listing_id IN
-                             (SELECT id FROM listings WHERE id = ? AND user_id = ?)`)
+                             (SELECT id FROM listings WHERE id = ? AND user_id = ?)`),
+
+    setToken: db.prepare('UPDATE listings SET enquiry_token = ? WHERE id = ? AND user_id = ?'),
+    byToken: db.prepare('SELECT * FROM listings WHERE enquiry_token = ?'),
+    listEnquiries: db.prepare('SELECT * FROM enquiries WHERE user_id = ? AND listing_id = ? ORDER BY created_at DESC, id DESC'),
+    getEnquiry: db.prepare('SELECT * FROM enquiries WHERE id = ? AND user_id = ?'),
+    insertEnquiry: db.prepare(`INSERT INTO enquiries (user_id, listing_id, name, email, phone, message, source, status, created_at, updated_at)
+                               VALUES (?, ?, ?, ?, ?, ?, ?, 'new', ?, ?)`),
+    deleteEnquiry: db.prepare('DELETE FROM enquiries WHERE id = ? AND user_id = ?'),
+    markEmailed: db.prepare('UPDATE enquiries SET last_emailed_at = ?, last_email_status = ?, updated_at = ? WHERE id = ? AND user_id = ?'),
+    insertEmail: db.prepare(`INSERT INTO email_log (user_id, listing_id, enquiry_id, to_email, subject, body, status, error, created_at)
+                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
   };
 
   /* Editable listing columns. Names are fixed here, never taken from the request. */
-  const LISTING_COLS = ['property_id', 'address', 'bedrooms', 'bathrooms', 'area_sqm', 'price', 'features', 'seller_name', 'seller_phone'];
+  const LISTING_COLS = ['property_id', 'address', 'bedrooms', 'bathrooms', 'area_sqm', 'price', 'features', 'seller_name', 'seller_phone',
+    'ber', 'seller_email', 'description'];
 
   function rowToListing(r, imageIds) {
     let features = [];
@@ -120,6 +170,7 @@ function openDb(dbPath) {
     return {
       id: r.id, property_id: r.property_id, address: r.address, bedrooms: r.bedrooms, bathrooms: r.bathrooms,
       area_sqm: r.area_sqm, price: r.price, features, seller_name: r.seller_name, seller_phone: r.seller_phone,
+      ber: r.ber, seller_email: r.seller_email, description: r.description, enquiry_token: r.enquiry_token || null,
       images: imageIds || [], created_at: r.created_at, updated_at: r.updated_at
     };
   }
@@ -191,8 +242,8 @@ function openDb(dbPath) {
     getImage: (imageId, listingId, userId) => q.getImage.get(imageId, listingId, userId) || null,
     deleteImage: (imageId, listingId, userId) => q.deleteImage.run(imageId, listingId, userId).changes > 0,
 
-    listPosts(userId, from = 0, to = 8.64e15) {
-      return q.listPosts.all(userId, from, to).map(p => ({ ...p, has_image: !!p.has_image }));
+    listPosts(userId, from = 0, to = 8.64e15, listingId = null) {
+      return q.listPosts.all(userId, from, to, listingId, listingId).map(p => ({ ...p, has_image: !!p.has_image }));
     },
     getPost(id, userId) {
       const r = q.getPostRow.get(id, userId); if (!r) return null;
@@ -205,7 +256,9 @@ function openDb(dbPath) {
       return this.getPost(Number(r.lastInsertRowid), userId);
     },
     updatePost(id, userId, f) {
-      const cols = ['scheduled_at', 'caption', 'handle', 'status', 'address', 'property_id'].filter(c => f[c] !== undefined);
+      const cols = ['scheduled_at', 'caption', 'handle', 'status', 'address', 'property_id',
+        'views', 'likes', 'comments', 'saves', 'shares'].filter(c => f[c] !== undefined);
+      if (['views', 'likes', 'comments', 'saves', 'shares'].some(c => f[c] !== undefined)) { cols.push('stats_updated_at'); f = { ...f, stats_updated_at: Date.now() }; }
       if (cols.length) {
         db.prepare(`UPDATE scheduled_posts SET ${cols.map(c => c + ' = ?').join(', ')}, updated_at = ? WHERE id = ? AND user_id = ?`)
           .run(...cols.map(c => f[c]), Date.now(), id, userId);
@@ -217,6 +270,35 @@ function openDb(dbPath) {
     postImage(id, userId) {
       const own = q.postImage.get(id, userId); if (own) return own.image;
       const cover = q.postListingCover.get(id, userId); return cover ? cover.thumb : null;
+    },
+
+    /* ---------- public enquiry link ---------- */
+    setEnquiryToken: (listingId, userId, token) => q.setToken.run(token, listingId, userId).changes > 0,
+    listingByToken(token) { const r = q.byToken.get(token); return r ? { ...getListing(r.id, r.user_id), user_id: r.user_id } : null; },
+
+    agentName: userId => (db.prepare('SELECT name FROM users WHERE id = ?').get(userId) || {}).name || '',
+
+    /* ---------- enquiries ---------- */
+    listEnquiries: (userId, listingId) => q.listEnquiries.all(userId, listingId),
+    getEnquiry: (id, userId) => q.getEnquiry.get(id, userId) || null,
+    createEnquiry(userId, listingId, f) {
+      const now = Date.now();
+      const r = q.insertEnquiry.run(userId, listingId, f.name, f.email || '', f.phone || '', f.message || '', f.source || 'other', now, now);
+      return q.getEnquiry.get(Number(r.lastInsertRowid), userId);
+    },
+    updateEnquiry(id, userId, f) {
+      const cols = ['name', 'email', 'phone', 'message', 'source', 'status'].filter(c => f[c] !== undefined);
+      if (cols.length) {
+        db.prepare(`UPDATE enquiries SET ${cols.map(c => c + ' = ?').join(', ')}, updated_at = ? WHERE id = ? AND user_id = ?`)
+          .run(...cols.map(c => f[c]), Date.now(), id, userId);
+      }
+      return q.getEnquiry.get(id, userId) || null;
+    },
+    deleteEnquiry: (id, userId) => q.deleteEnquiry.run(id, userId).changes > 0,
+    logEmail(userId, listingId, enquiryId, to, subject, body, status, error) {
+      const now = Date.now();
+      q.insertEmail.run(userId, listingId, enquiryId, to, subject, body, status, error || null, now);
+      if (enquiryId) q.markEmailed.run(now, status, now, enquiryId, userId);
     },
     close: () => db.close()
   };

@@ -35,6 +35,11 @@ const RULES = {
     const n = Number(v);
     return Number.isInteger(n) && n > 0 ? { value: n } : { error: 'Listing ID is not valid.' };
   },
+  ...Object.fromEntries(['views', 'likes', 'comments', 'saves', 'shares'].map(k => [k, v => {
+    if (v === null || v === '') return { value: null };
+    const n = Number(v);
+    return Number.isInteger(n) && n >= 0 && n <= 1e9 ? { value: n } : { error: `${k[0].toUpperCase() + k.slice(1)} must be a whole number of 0 or more.` };
+  }])),
   image(v) {
     if (v === null || v === undefined || v === '') return { value: null };
     const img = decodeImage(v, IMAGE_BYTES);
@@ -47,7 +52,9 @@ const RULES = {
 /* creating: scheduled_at is required; listing_id and image only apply on create. */
 function validatePost(body, { creating = false } = {}) {
   const value = {}, errors = {};
-  const keys = creating ? Object.keys(RULES) : ['scheduled_at', 'caption', 'handle', 'status', 'address', 'property_id'];
+  const STATS = ['views', 'likes', 'comments', 'saves', 'shares'];
+  const keys = creating ? Object.keys(RULES).filter(k => !STATS.includes(k))
+    : ['scheduled_at', 'caption', 'handle', 'status', 'address', 'property_id', ...STATS];
   for (const k of keys) {
     if (!(k in body)) continue;
     const r = RULES[k](body[k]);

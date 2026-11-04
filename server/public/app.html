@@ -79,6 +79,11 @@
     <p class="loading" id="loading">Loading listings…</p>
    </section>
 
+   <section class="view view-scroll" id="viewProperty" hidden>
+    <nav class="crumbs" aria-label="Breadcrumb"><a href="/listings" data-nav>Listings</a><span aria-hidden="true">/</span><span id="ppCrumb" aria-current="page"></span></nav>
+    <div id="ppBody"><p class="loading">Loading property…</p></div>
+   </section>
+
    <section class="view" id="viewCalendar" hidden>
     <div class="page-head">
       <div>
@@ -150,6 +155,47 @@
     </div>
   </div>
 </div>
+
+<dialog class="modal small" id="enqDialog" aria-labelledby="enqTitle">
+  <form id="enqForm" novalidate>
+    <h2 id="enqTitle">Add enquiry</h2>
+    <div class="form-grid">
+      <label>Name<input name="name" type="text" maxlength="120" autocomplete="off" required></label>
+      <label>Email<input name="email" type="email" maxlength="254" autocomplete="off"></label>
+      <label>Phone<input name="phone" type="tel" maxlength="40" autocomplete="off"></label>
+      <label>Source<select name="source">
+        <option value="instagram">Instagram</option><option value="website">Website</option><option value="daft">Daft.ie</option>
+        <option value="myhome">MyHome.ie</option><option value="phone">Phone call</option><option value="walk_in">Walk-in</option>
+        <option value="referral">Referral</option><option value="other">Other</option></select></label>
+      <label class="span2">Message<textarea name="message" rows="3" maxlength="2000"></textarea></label>
+    </div>
+    <p class="form-err" id="enqErr" role="alert"></p>
+    <div class="modal-acts">
+      <button class="btn" type="button" id="enqCancel">Cancel</button>
+      <button class="btn primary" type="submit">Add enquiry</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog class="modal" id="mailDialog" aria-labelledby="mailTitle">
+  <form id="mailForm" novalidate>
+    <div class="modal-head">
+      <div><h2 id="mailTitle">Email about a viewing</h2><p class="sub" id="mailSub"></p></div>
+      <button class="icon-btn" type="button" id="mailClose" aria-label="Close">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
+    <div class="mail-note" id="mailNote"></div>
+    <div class="rcpts" id="mailRcpts" aria-label="Recipients"></div>
+    <label class="fld">Subject<input name="subject" type="text" maxlength="200" required></label>
+    <label class="fld">Message<textarea name="body" rows="10" maxlength="10000" required></textarea></label>
+    <p class="hint">Each person gets their own email. <code>{first_name}</code>, <code>{address}</code> and <code>{agent_name}</code> are filled in for each recipient. Replies go to your account email.</p>
+    <p class="form-err" id="mailErr" role="alert"></p>
+    <div class="modal-acts">
+      <a class="btn" id="mailApp" href="#">Open in my email app</a>
+      <button class="btn primary" type="submit" id="mailSend">Send</button>
+    </div>
+  </form>
+</dialog>
 
 <div class="toast" id="toast" role="status" hidden></div>
 <script src="/app.js"></script>

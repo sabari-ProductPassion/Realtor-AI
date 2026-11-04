@@ -45,6 +45,30 @@ function phone(v) {
   return r;
 }
 
+const BER = ['A1', 'A2', 'A3', 'B1', 'B2', 'B3', 'C1', 'C2', 'C3', 'D1', 'D2', 'E1', 'E2', 'F', 'G', 'Exempt'];
+function ber(v) {
+  if (v === null || v === undefined || v === '') return { value: '' };
+  if (typeof v !== 'string') return { error: 'BER rating must be text.' };
+  const t = v.trim().toUpperCase().replace(/^BER\s*/, '');
+  const hit = BER.find(b => b.toUpperCase() === t);
+  return hit ? { value: hit } : { error: 'BER rating must be one of A1–A3, B1–B3, C1–C3, D1–D2, E1–E2, F, G or Exempt.' };
+}
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+function email(v, label) {
+  const r = text(v, 254, label); if (r.error) return r;
+  if (r.value && !EMAIL_RE.test(r.value)) return { error: `${label} must be a valid email address.` };
+  return { value: r.value.toLowerCase() };
+}
+/* Like text() but keeps line breaks. */
+function longText(v, max, label) {
+  if (v === null || v === undefined) v = '';
+  if (typeof v !== 'string') return { error: `${label} must be text.` };
+  v = v.replace(/\r\n?/g, '\n').trim();
+  if (v.length > max) return { error: `${label} must be ${max} characters or fewer.` };
+  if (/[\u0000-\u0008\u000b-\u001f\u007f]/.test(v)) return { error: `${label} contains characters that aren't allowed.` };
+  return { value: v };
+}
+
 const RULES = {
   property_id: v => text(v, 30, 'Property ID', { required: true }),
   address: v => text(v, 300, 'Address'),
@@ -54,7 +78,10 @@ const RULES = {
   price: v => num(v, 'List price', { max: 10000000000, integer: true }),
   features,
   seller_name: v => text(v, 120, 'Seller name'),
-  seller_phone: phone
+  seller_phone: phone,
+  ber,
+  seller_email: v => email(v, 'Seller email'),
+  description: v => longText(v, 5000, 'Description')
 };
 
 /* Validates only the keys present in `body`. Unknown keys are ignored. */
@@ -85,4 +112,4 @@ function decodeImage(dataUrl, maxBytes) {
   return { mime: m[1], data: buf };
 }
 
-module.exports = { validateListing, decodeImage, LIMITS };
+module.exports = { validateListing, decodeImage, LIMITS, BER, text, longText, email, phone };

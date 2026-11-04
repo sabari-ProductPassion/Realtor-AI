@@ -7,6 +7,9 @@ const { openDb } = require('./db');
 const A = require('./auth');
 const L = require('./listings');
 const P = require('./posts');
+const E = require('./enquiries');
+const crypto = require('node:crypto');
+const { createMailer } = require('./mail');
 
 const COOKIE = 'rai_session';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -27,7 +30,9 @@ const PUBLIC_FILES = {
   '/auth.css': { file: 'auth.css', type: 'text/css; charset=utf-8' },
   '/auth.js': { file: 'auth.js', type: 'text/javascript; charset=utf-8' },
   '/app.css': { file: 'app.css', type: 'text/css; charset=utf-8' },
-  '/app.js': { file: 'app.js', type: 'text/javascript; charset=utf-8' }
+  '/app.js': { file: 'app.js', type: 'text/javascript; charset=utf-8' },
+  '/enquire.css': { file: 'enquire.css', type: 'text/css; charset=utf-8' },
+  '/enquire.js': { file: 'enquire.js', type: 'text/javascript; charset=utf-8' }
 };
 const HOME = '/listings';
 
@@ -41,6 +46,8 @@ function createApp(opts = {}) {
   const loginByIp = A.rateLimiter(opts.ipLimit || 20, 15 * 60 * 1000);
   const loginByEmail = A.rateLimiter(opts.emailLimit || 5, 15 * 60 * 1000);
   const signupByIp = A.rateLimiter(opts.signupLimit || 10, 60 * 60 * 1000);
+  const enquiryByIp = A.rateLimiter(opts.enquiryLimit || 5, 10 * 60 * 1000);
+  const mailer = opts.mailer || createMailer({ apiKey: opts.resendKey, from: opts.mailFrom });
 
   db.purgeExpired();
   const purgeTimer = setInterval(() => db.purgeExpired(), 60 * 60 * 1000);
@@ -230,7 +237,8 @@ function createApp(opts = {}) {
     if (postId === null) {
       if (m === 'GET') {
         const num = k => { const v = Number(url.searchParams.get(k)); return url.searchParams.has(k) && Number.isFinite(v) ? v : undefined; };
-        return json(res, 200, { posts: db.listPosts(user.id, num('from'), num('to')) });
+        const lid = num('listing_id');
+        return json(res, 200, { posts: db.listPosts(user.id, num('from'), num('to'), lid === undefined ? null : lid) });
       }
       const { value, errors } = P.validatePost(await readJson(req, MAX_POST_BODY), { creating: true });
       if (Object.keys(errors).length) return json(res, 400, { error: Object.values(errors)[0], fields: errors });
@@ -250,6 +258,83 @@ function createApp(opts = {}) {
     json(res, 200, { post: db.updatePost(postId, user.id, value) });
   }
 
+  /* ---------- enquiries ---------- */
+  async function enquiriesRoute(req, res, user, listingId) {
+    if (!db.getListing(listingId, user.id)) return json(res, 404, { error: 'Listing not found.' });
+    if (req.method === 'GET') return json(res, 200, { enquiries: db.listEnquiries(user.id, listingId) });
+    const { value, errors } = E.validateEnquiry(await readJson(req), 'create');
+    if (Object.keys(errors).length) return json(res, 400, { error: Object.values(errors)[0], fields: errors });
+    json(res, 201, { enquiry: db.createEnquiry(user.id, listingId, value) });
+  }
+  async function enquiryRoute(req, res, user, id) {
+    if (!db.getEnquiry(id, user.id)) return json(res, 404, { error: 'Enquiry not found.' });
+    if (req.method === 'DELETE') { db.deleteEnquiry(id, user.id); return json(res, 200, { ok: true }); }
+    const { value, errors } = E.validateEnquiry(await readJson(req), 'update');
+    if (Object.keys(errors).length) return json(res, 400, { error: Object.values(errors)[0], fields: errors });
+    json(res, 200, { enquiry: db.updateEnquiry(id, user.id, value) });
+  }
+  /* Sends one personalised email per selected enquiry (or records it in the outbox when email isn't set up). */
+  async function emailEnquiries(req, res, user, listingId) {
+    const listing = db.getListing(listingId, user.id);
+    if (!listing) return json(res, 404, { error: 'Listing not found.' });
+    const { value, errors } = E.validateEmailRequest(await readJson(req, 64 * 1024));
+    if (Object.keys(errors).length) return json(res, 400, { error: Object.values(errors)[0], fields: errors });
+    const results = [];
+    for (const id of value.ids) {
+      const enq = db.getEnquiry(id, user.id);
+      if (!enq || enq.listing_id !== listingId) { results.push({ id, status: 'skipped', error: 'Enquiry not found for this property.' }); continue; }
+      if (!enq.email) { results.push({ id, status: 'skipped', error: 'No email address.' }); continue; }
+      const vars = { name: enq.name, first_name: enq.name.split(/\s+/)[0], address: listing.address, property_id: listing.property_id,
+        agent_name: user.name, agent_email: user.email };
+      const subject = E.fillTemplate(value.subject, vars).replace(/[\r\n]+/g, ' ');
+      const body = E.fillTemplate(value.body, vars);
+      const r = await mailer.send({ to: enq.email, subject, text: body, replyTo: user.email });
+      db.logEmail(user.id, listingId, enq.id, enq.email, subject, body, r.status, r.error);
+      if (r.status === 'sent' && enq.status === 'new') db.updateEnquiry(enq.id, user.id, { status: 'contacted' });
+      results.push({ id, status: r.status, ...(r.error ? { error: r.error } : {}) });
+    }
+    json(res, 200, { results, mail_configured: mailer.configured, enquiries: db.listEnquiries(user.id, listingId) });
+  }
+  function enquiryLinkRoute(req, res, user, listingId) {
+    const l = db.getListing(listingId, user.id);
+    if (!l) return json(res, 404, { error: 'Listing not found.' });
+    if (req.method === 'DELETE') { db.setEnquiryToken(listingId, user.id, null); return json(res, 200, { enquiry_token: null }); }
+    let token = l.enquiry_token;
+    if (!token) { token = crypto.randomBytes(12).toString('base64url'); db.setEnquiryToken(listingId, user.id, token); }
+    json(res, 200, { enquiry_token: token });
+  }
+
+  /* ---------- public enquiry form (no login) ---------- */
+  function publicListing(token) {
+    const l = db.listingByToken(token); if (!l) return null;
+    const agent = db.agentName(l.user_id);
+    return { l, view: { address: l.address, price: l.price, bedrooms: l.bedrooms, bathrooms: l.bathrooms, area_sqm: l.area_sqm,
+      ber: l.ber, features: l.features, description: l.description, has_photo: l.images.length > 0, agent_name: agent } };
+  }
+  async function publicRoute(req, res, token, what) {
+    const pl = publicListing(token);
+    if (!pl) return json(res, 404, { error: 'This enquiry link is no longer active.' });
+    if (what === 'info') return json(res, 200, { listing: pl.view });
+    if (what === 'photo') {
+      const img = pl.l.images.length ? db.getImage(pl.l.images[0], pl.l.id, pl.l.user_id) : null;
+      return img ? sendImage(res, img.mime, img.data) : json(res, 404, { error: 'No photo.' });
+    }
+    const ip = clientIp(req);
+    if (enquiryByIp.blocked(ip)) return json(res, 429, { error: 'Too many enquiries from this network. Please try again later.' });
+    const body = await readJson(req);
+    if (body.website) { enquiryByIp.hit(ip); return json(res, 201, { ok: true }); } // honeypot: bots fill hidden fields
+    const { value, errors } = E.validateEnquiry(body, 'public');
+    if (Object.keys(errors).length) return json(res, 400, { error: 'Check the highlighted fields.', fields: errors });
+    enquiryByIp.hit(ip);
+    db.createEnquiry(pl.l.user_id, pl.l.id, value);
+    json(res, 201, { ok: true });
+  }
+  const PUBLIC_API = [
+    [['GET'], /^\/api\/public\/listings\/([\w-]{16})$/, (req, res, p) => publicRoute(req, res, p[1], 'info')],
+    [['GET'], /^\/api\/public\/listings\/([\w-]{16})\/photo$/, (req, res, p) => publicRoute(req, res, p[1], 'photo')],
+    [['POST'], /^\/api\/public\/listings\/([\w-]{16})\/enquiries$/, (req, res, p) => publicRoute(req, res, p[1], 'enquire')]
+  ];
+
   /* [method list, pattern, handler(req, res, user, params, url)] for signed-in routes. */
   const AUTHED = [
     [['GET'], /^\/api\/me$/, (req, res, u) => json(res, 200, { user: publicUser(u) })],
@@ -258,6 +343,11 @@ function createApp(opts = {}) {
     [['GET', 'PATCH', 'DELETE'], /^\/api\/listings\/(\d{1,12})$/, (req, res, u, p) => listingsRoute(req, res, u, +p[1])],
     [['POST'], /^\/api\/listings\/(\d{1,12})\/images$/, (req, res, u, p, url) => imagesRoute(req, res, u, +p[1], null, url)],
     [['GET', 'DELETE'], /^\/api\/listings\/(\d{1,12})\/images\/(\d{1,12})$/, (req, res, u, p, url) => imagesRoute(req, res, u, +p[1], +p[2], url)],
+    [['GET', 'POST'], /^\/api\/listings\/(\d{1,12})\/enquiries$/, (req, res, u, p) => enquiriesRoute(req, res, u, +p[1])],
+    [['POST'], /^\/api\/listings\/(\d{1,12})\/enquiries\/email$/, (req, res, u, p) => emailEnquiries(req, res, u, +p[1])],
+    [['POST', 'DELETE'], /^\/api\/listings\/(\d{1,12})\/enquiry-link$/, (req, res, u, p) => enquiryLinkRoute(req, res, u, +p[1])],
+    [['PATCH', 'DELETE'], /^\/api\/enquiries\/(\d{1,12})$/, (req, res, u, p) => enquiryRoute(req, res, u, +p[1])],
+    [['GET'], /^\/api\/mail$/, (req, res) => json(res, 200, { configured: mailer.configured, from: mailer.from })],
     [['GET', 'POST'], /^\/api\/posts$/, (req, res, u, p, url) => postsRoute(req, res, u, null, url)],
     [['GET', 'PATCH', 'DELETE'], /^\/api\/posts\/(\d{1,12})$/, (req, res, u, p, url) => postsRoute(req, res, u, +p[1], url)],
     [['GET'], /^\/api\/posts\/(\d{1,12})\/image$/, (req, res, u, p) => {
@@ -280,6 +370,13 @@ function createApp(opts = {}) {
         if (p === '/api/logout') { endSession(req); return json(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie('', 0) }); }
         return open[p](req, res);
       }
+      for (const [methods, re, fn] of PUBLIC_API) {
+        const match = re.exec(p);
+        if (!match) continue;
+        if (!methods.includes(m)) return json(res, 405, { error: 'Method not allowed.' }, { Allow: methods.join(', ') });
+        if (m !== 'GET' && !checkUnsafe(req, res)) return;
+        return fn(req, res, match);
+      }
       for (const [methods, re, fn] of AUTHED) {
         const match = re.exec(p);
         if (!match) continue;
@@ -295,6 +392,13 @@ function createApp(opts = {}) {
     if (m !== 'GET' && m !== 'HEAD') { res.writeHead(405, { Allow: 'GET, HEAD' }); return res.end(); }
 
     if (p === '/' || p === '/index.html') return redirect(res, currentUser(req) ? HOME : '/login');
+    if (/^\/listings\/\d{1,12}$/.test(p)) {
+      if (!currentUser(req)) return redirect(res, '/login');
+      return sendFile(res, path.join(PUBLIC_DIR, 'app.html'), 'text/html; charset=utf-8', { 'Content-Security-Policy': PAGE_CSP, 'Cache-Control': 'no-store' });
+    }
+    if (/^\/enquire\/[\w-]{16}$/.test(p)) {
+      return sendFile(res, path.join(PUBLIC_DIR, 'enquire.html'), 'text/html; charset=utf-8', { 'Content-Security-Policy': PAGE_CSP });
+    }
     if (p === '/studio') {
       if (!currentUser(req)) return redirect(res, '/login');
       return sendFile(res, studioPath, 'text/html; charset=utf-8', { 'Cache-Control': 'no-store' });

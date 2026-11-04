@@ -10,6 +10,7 @@
     { key: 'bedrooms', label: 'Bedrooms', type: 'int', icon: '#', width: 112, num: true },
     { key: 'bathrooms', label: 'Bathrooms', type: 'num', icon: '#', width: 116, num: true },
     { key: 'area_sqm', label: 'Area (m²)', type: 'num', icon: '#', width: 112, num: true },
+    { key: 'ber', label: 'BER', type: 'text', icon: '⚡', width: 84 },
     { key: 'price', label: 'List price', type: 'money', icon: '€', width: 136, num: true },
     { key: 'features', label: 'Key features', type: 'tags', icon: '≡', width: 300 },
     { key: 'images', label: 'Images', type: 'images', icon: '▣', width: 184 },
@@ -168,6 +169,11 @@
       td.title = l.images.length ? `${l.images.length} photo${l.images.length > 1 ? 's' : ''}. Press Enter to manage.` : '';
       return;
     }
+    if (c.key === 'property_id') {
+      const a = document.createElement('a'); a.className = 'pid-link'; a.href = '/listings/' + l.id; a.tabIndex = -1;
+      a.textContent = l.property_id; a.title = 'Open property page (Shift+Enter)';
+      td.appendChild(a); return;
+    }
     const t = displayText(c, l);
     td.textContent = t;
     td.title = t.length > 30 ? t : '';
@@ -325,6 +331,7 @@
   /* ---------- grid events ---------- */
   const body = $('gridBody');
   body.addEventListener('mousedown', e => {
+    if (e.target.closest('a.pid-link') && !editing) return; // let the link open the property page
     const td = e.target.closest('td[role=gridcell]');
     if (!td || td.classList.contains('editing')) return;
     const id = +td.parentElement.dataset.id, col = td.dataset.col;
@@ -361,6 +368,7 @@
       return;
     }
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); location.href = studioUrl(active.id); return; }
+    if (e.key === 'Enter' && e.shiftKey) { e.preventDefault(); navigate('/listings/' + active.id); return; }
     if (e.key === 'Enter' || e.key === 'F2') { e.preventDefault(); startEdit(); return; }
     if (e.key === 'Escape') { e.preventDefault(); active = null; paintActive(false); return; }
     if ((e.key === 'Delete' || e.key === 'Backspace') && c.type !== 'images' && c.key !== 'property_id') {
@@ -526,7 +534,11 @@
   dz.addEventListener('drop', e => uploadFiles(e.dataTransfer.files));
   $('imgClose').onclick = () => $('imgDialog').close();
   $('viewerBack').onclick = () => { $('viewer').hidden = true; $('gallery').hidden = false; };
-  $('imgDialog').addEventListener('close', () => { imgListing = null; if (active) paintActive(true); });
+  $('imgDialog').addEventListener('close', () => {
+    const id = imgListing; imgListing = null;
+    if (!$('viewProperty').hidden && pp.id === id) { renderGalleryHero(); return; }
+    if (active) paintActive(true);
+  });
 
   /* ---------- profile ---------- */
   const initials = n => (n || '?').split(/\s+/).filter(Boolean).slice(0, 2).map(s => s[0].toUpperCase()).join('') || '?';
@@ -823,27 +835,423 @@
       }, () => $('popDelete').focus());
   };
 
-  /* ---------- views & routing (/listings, /calendar) ---------- */
-  const VIEWS = { listings: { el: 'viewListings', title: 'Listings' }, calendar: { el: 'viewCalendar', title: 'Calendar' } };
-  const viewFromPath = () => location.pathname.replace(/\/+$/, '') === '/calendar' ? 'calendar' : 'listings';
+  /* ---------- property page (/listings/:id) ---------- */
+  const pp = { id: null, listing: null, posts: [], enquiries: [], selected: new Set(), filter: 'all', mail: null, editingSeller: false };
+  const SOURCE_LABEL = { enquiry_form: 'Enquiry form', instagram: 'Instagram', website: 'Website', daft: 'Daft.ie', myhome: 'MyHome.ie',
+    phone: 'Phone call', walk_in: 'Walk-in', referral: 'Referral', other: 'Other' };
+  const STATUS_LABEL = { new: 'New', contacted: 'Contacted', viewing_booked: 'Viewing booked', closed: 'Closed' };
+  const BERS = ['A1', 'A2', 'A3', 'B1', 'B2', 'B3', 'C1', 'C2', 'C3', 'D1', 'D2', 'E1', 'E2', 'F', 'G', 'Exempt'];
+  const STATS = [['views', 'Views'], ['likes', 'Likes'], ['comments', 'Comments'], ['saves', 'Saves'], ['shares', 'Shares']];
+  const ICON_INFO = '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 8h.01"/>';
+  const cur = () => byId(pp.id) || pp.listing;
+
+  /* tiny DOM builder: h('div', {class:'x', onclick}, child, 'text') */
+  function h(tag, attrs, ...kids) {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v === null || v === undefined || v === false) continue;
+      if (k === 'class') el.className = v;
+      else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+      else if (k === 'text') el.textContent = v;
+      else el.setAttribute(k, v === true ? '' : v);
+    }
+    for (const k of kids.flat()) if (k !== null && k !== undefined && k !== false) el.append(k.nodeType ? k : document.createTextNode(String(k)));
+    return el;
+  }
+  const compact = new Intl.NumberFormat('en-IE', { notation: 'compact', maximumFractionDigits: 1 });
+  function ago(t) {
+    const m = Math.round((Date.now() - t) / 60000);
+    if (m < 1) return 'just now';
+    if (m < 60) return m + ' min ago';
+    if (m < 24 * 60) return Math.round(m / 60) + ' h ago';
+    if (m < 7 * 24 * 60) return Math.round(m / 1440) + ' d ago';
+    return fmt(new Date(t), { day: 'numeric', month: 'short' });
+  }
+
+  async function loadProperty(id) {
+    pp.id = id; pp.selected.clear(); pp.filter = 'all'; pp.editingSeller = false;
+    $('ppCrumb').textContent = '…';
+    $('ppBody').replaceChildren(h('p', { class: 'loading', text: 'Loading property…' }));
+    try {
+      const [l, p, e, m] = await Promise.all([api('GET', `/api/listings/${id}`), api('GET', `/api/posts?listing_id=${id}`),
+        api('GET', `/api/listings/${id}/enquiries`), pp.mail ? { configured: pp.mail.configured, from: pp.mail.from } : api('GET', '/api/mail')]);
+      if (pp.id !== id) return; // navigated away meanwhile
+      pp.listing = l.listing; pp.posts = p.posts; pp.enquiries = e.enquiries; pp.mail = m;
+      const known = byId(id); if (known) Object.assign(known, l.listing); else listings.push(l.listing);
+      renderProperty();
+    } catch (err) {
+      if (pp.id !== id) return;
+      $('ppCrumb').textContent = 'Not found';
+      $('ppBody').replaceChildren(h('div', { class: 'card' }, h('h2', { text: err.status === 404 ? 'Property not found' : 'Could not load this property' }),
+        h('p', { class: 'sub', text: err.status === 404 ? 'It may have been deleted.' : err.message }),
+        h('a', { class: 'btn', href: '/listings', 'data-nav': true, text: 'Back to Listings' })));
+    }
+  }
+
+  async function patchListing(patch, okMsg) {
+    try {
+      const { listing } = await api('PATCH', `/api/listings/${pp.id}`, patch);
+      Object.assign(cur(), listing); pp.listing = cur();
+      if (okMsg) toast(okMsg);
+      return true;
+    } catch (err) { toast(err.message); return false; }
+  }
+
+  function renderProperty() {
+    const l = cur();
+    document.title = `${l.property_id} · Realtor AI`;
+    $('ppCrumb').textContent = l.property_id;
+    const main = h('div', { class: 'pp-main' }, headerCard(l), insightsCard(), enquiriesCard());
+    const side = h('aside', { class: 'pp-side', 'aria-label': 'Seller and listing details' }, sellerCard(l), linkCard(l), factsCard(l));
+    $('ppBody').replaceChildren(h('div', { id: 'ppGallery' }), h('div', { class: 'pp' }, main, side));
+    renderGalleryHero();
+  }
+
+  function renderGalleryHero() {
+    const l = cur(), box = $('ppGallery'); if (!box || !l) return;
+    const ids = l.images || [];
+    if (!ids.length) {
+      box.replaceChildren(h('div', { class: 'gal-empty' }, h('b', { text: 'No photos yet' }), 'Add photos to show them here and use them in posts.',
+        h('button', { class: 'btn primary', type: 'button', onclick: () => openImages(l.id), text: 'Add photos' })));
+      return;
+    }
+    const shown = ids.slice(0, 5), n = shown.length;
+    const g = h('div', { class: 'gal' + (n < 5 ? ' n' + n : '') });
+    shown.forEach((iid, i) => g.append(h('button', { type: 'button', class: 'g' + i, 'aria-label': `View photo ${i + 1} of ${ids.length}`,
+      onclick: () => { openImages(l.id); const b = $('gallery').querySelectorAll('.open')[i]; if (b) b.click(); } },
+      h('img', { src: `/api/listings/${l.id}/images/${iid}${i === 0 ? '' : '?size=thumb'}`, alt: i === 0 ? `Photo of ${l.address || l.property_id}` : '' }))));
+    g.append(h('button', { type: 'button', class: 'all', onclick: () => openImages(l.id) }, ids.length > 1 ? `Show all ${ids.length} photos` : 'Manage photos'));
+    box.replaceChildren(g);
+  }
+
+  function berBadge(l) {
+    const v = l.ber, grade = !v ? 'X' : v === 'Exempt' ? 'X' : v[0];
+    const sel = h('select', { 'aria-label': 'BER rating', onchange: async e => {
+      if (await patchListing({ ber: e.target.value }, 'BER rating saved')) renderProperty();
+    } }, h('option', { value: '', text: 'Not set' }), BERS.map(b => h('option', { value: b, text: b })));
+    sel.value = v || '';
+    return h('label', { class: 'ber ' + grade, title: 'Change BER rating' }, h('span', { class: 'k', text: 'BER' }), h('span', { class: 'v', text: v || 'Not set' }), sel);
+  }
+
+  function headerCard(l) {
+    const fact = (n, label) => h('span', {}, n == null ? '—' : dec.format(n), h('small', { text: label }));
+    const desc = h('textarea', { class: 'desc-box', rows: 4, maxlength: 5000, 'aria-label': 'Description',
+      placeholder: 'Add a description: the layout, the garden, what makes it special…' });
+    desc.value = l.description || '';
+    desc.addEventListener('change', () => patchListing({ description: desc.value }, 'Description saved'));
+    return h('section', { class: 'card pp-head', 'aria-labelledby': 'ppAddr' },
+      h('div', { class: 'tags' }, h('span', { class: 'pill', text: l.property_id }), berBadge(l)),
+      h('h1', { id: 'ppAddr', text: l.address || 'No address yet' }),
+      h('div', { class: 'price-row' },
+        h('div', { class: 'gp' }, h('small', { text: 'Guide price' }), h('b', { text: l.price == null ? 'Not set' : eur.format(l.price) })),
+        h('div', { class: 'facts' }, fact(l.bedrooms, 'Bedrooms'), fact(l.bathrooms, 'Bathrooms'),
+          h('span', {}, l.area_sqm == null ? '—' : dec.format(l.area_sqm) + ' m²', h('small', { text: 'Floor area' })))),
+      (l.features || []).length ? h('div', { class: 'chips' }, l.features.map(f => h('span', { class: 'chip', text: f }))) : null,
+      desc,
+      h('div', { class: 'acts' },
+        h('a', { class: 'btn primary', href: studioUrl(l.id) }, svg(ICON_POST), 'Make post'),
+        h('a', { class: 'btn', href: '/listings', 'data-nav': true, text: 'Edit in table' })));
+  }
+
+  /* ---------- insights ---------- */
+  function insightsCard() {
+    const posts = pp.posts, posted = posts.filter(p => p.status === 'posted').length;
+    const total = k => { const xs = posts.map(p => p[k]).filter(v => v != null); return xs.length ? xs.reduce((a, b) => a + b, 0) : null; };
+    const kpis = h('div', { class: 'kpis' }, STATS.map(([k, label]) => {
+      const v = total(k);
+      return h('div', { class: 'kpi' }, h('div', { class: 'l', text: label }),
+        h('div', { class: 'n' + (v == null ? ' none' : ''), text: v == null ? '—' : compact.format(v), title: v == null ? 'No stats entered yet' : v.toLocaleString('en-IE') }));
+    }));
+    const card = h('section', { class: 'card', 'aria-labelledby': 'insTitle' },
+      h('h2', { id: 'insTitle', text: 'Social post insights' }),
+      h('p', { class: 'sub', text: posts.length ? `${posts.length} post${posts.length === 1 ? '' : 's'} for this property · ${posted} posted · ${posts.length - posted} scheduled` : 'No posts for this property yet.' }),
+      kpis);
+    if (!posts.length) {
+      card.append(h('p', { class: 'empty-note' }, 'Use ', h('b', { text: 'Make post' }), ' to design a carousel, then schedule it in the studio. It will show up here and in the Calendar.'));
+      return card;
+    }
+    const rows = posts.slice().sort((a, b) => b.scheduled_at - a.scheduled_at).map(p => {
+      const st = postState(p), when = new Date(p.scheduled_at);
+      return h('tr', {},
+        h('td', { class: 'when', text: fmt(when, { day: 'numeric', month: 'short', year: 'numeric' }) + ' ' + timeOf(when) }),
+        h('td', {}, h('span', { class: 'status ' + st, text: STATE_LABEL[st] })),
+        h('td', { class: 'src', text: p.handle || '—' }),
+        STATS.map(([k, label]) => {
+          const inp = h('input', { class: 'stat', type: 'number', min: 0, step: 1, inputmode: 'numeric', 'aria-label': `${label} for the ${fmt(when, { day: 'numeric', month: 'short' })} post`, placeholder: '—' });
+          inp.value = p[k] ?? '';
+          inp.addEventListener('change', async () => {
+            const v = inp.value.trim() === '' ? null : Number(inp.value);
+            try { const { post } = await api('PATCH', `/api/posts/${p.id}`, { [k]: v }); Object.assign(p, post); refreshKpis(); }
+            catch (err) { toast(err.message); inp.value = p[k] ?? ''; }
+          });
+          return h('td', { class: 'num' }, inp);
+        }));
+    });
+    card.append(h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl' },
+      h('thead', {}, h('tr', {}, h('th', { text: 'Post date' }), h('th', { text: 'Status' }), h('th', { text: 'Account' }),
+        STATS.map(([, label]) => h('th', { class: 'num', text: label })))),
+      h('tbody', {}, rows))));
+    card.append(h('p', { class: 'note' }, svg(ICON_INFO), 'Instagram isn\'t connected yet, so type each post\'s numbers from Instagram Insights. Totals update as you go.'));
+    return card;
+  }
+  function refreshKpis() {
+    const old = document.querySelector('#ppBody .kpis'); if (!old) return;
+    const fresh = insightsCard().querySelector('.kpis'); old.replaceWith(fresh);
+  }
+
+  /* ---------- enquiries ---------- */
+  function enquiriesCard() {
+    const all = pp.enquiries, list = pp.filter === 'all' ? all : all.filter(e => e.status === pp.filter);
+    const fresh = all.filter(e => e.status === 'new').length;
+    for (const id of [...pp.selected]) if (!all.some(e => e.id === id)) pp.selected.delete(id);
+    const visibleSel = list.filter(e => pp.selected.has(e.id)).length;
+    const selAll = h('input', { type: 'checkbox', 'aria-label': 'Select all shown enquiries', disabled: !list.length || null,
+      onchange: e => { list.forEach(x => e.target.checked ? pp.selected.add(x.id) : pp.selected.delete(x.id)); rerenderEnquiries(); } });
+    selAll.checked = list.length > 0 && visibleSel === list.length;
+    selAll.indeterminate = visibleSel > 0 && visibleSel < list.length;
+    const nSel = pp.selected.size;
+    const filter = h('select', { 'aria-label': 'Filter enquiries by status', onchange: e => { pp.filter = e.target.value; rerenderEnquiries(); } },
+      h('option', { value: 'all', text: `All (${all.length})` }),
+      Object.entries(STATUS_LABEL).map(([k, v]) => h('option', { value: k, text: `${v} (${all.filter(e => e.status === k).length})` })));
+    filter.value = pp.filter;
+    const bar = h('div', { class: 'enq-bar' }, selAll,
+      h('button', { class: 'btn primary sm', type: 'button', disabled: !nSel || null, onclick: openMail, text: nSel ? `Email ${nSel} about a viewing` : 'Email selected' }),
+      h('span', { class: 'grow' }), filter,
+      h('button', { class: 'btn sm', type: 'button', onclick: openEnqDialog, text: 'Add enquiry' }));
+    const card = h('section', { class: 'card', id: 'enqCard', 'aria-labelledby': 'enqH' },
+      h('h2', { id: 'enqH' }, 'Enquiries', fresh ? h('span', { class: 'count', text: `${fresh} new` }) : null),
+      h('p', { class: 'sub', text: 'Buyers interested in this property. Select people to email them about a viewing.' }), bar);
+    if (!all.length) {
+      card.append(h('p', { class: 'empty-note', text: cur().enquiry_token
+        ? 'No enquiries yet. Share the enquiry form link (in the sidebar) and new enquiries will appear here.'
+        : 'No enquiries yet. Create an enquiry form link in the sidebar to collect them, or add one by hand.' }));
+      return card;
+    }
+    if (!list.length) { card.append(h('p', { class: 'empty-note', text: 'No enquiries with this status.' })); return card; }
+    const MAIL = { sent: 'Email sent', failed: 'Email failed', outbox: 'Not delivered (outbox)' };
+    const rows = list.map(e => {
+      const cb = h('input', { type: 'checkbox', 'aria-label': `Select ${e.name}`, onchange: ev => { ev.target.checked ? pp.selected.add(e.id) : pp.selected.delete(e.id); rerenderEnquiries(); } });
+      cb.checked = pp.selected.has(e.id);
+      const st = h('select', { 'aria-label': `Status for ${e.name}`, onchange: async ev => {
+        try { const { enquiry } = await api('PATCH', `/api/enquiries/${e.id}`, { status: ev.target.value }); Object.assign(e, enquiry); rerenderEnquiries(); }
+        catch (err) { toast(err.message); ev.target.value = e.status; }
+      } }, Object.entries(STATUS_LABEL).map(([k, v]) => h('option', { value: k, text: v })));
+      st.value = e.status;
+      return h('tr', { class: pp.selected.has(e.id) ? 'sel' : null },
+        h('td', {}, cb),
+        h('td', { class: 'who' }, h('b', {}, e.status === 'new' ? h('span', { class: 'newdot', title: 'New' }) : null, e.name),
+          e.email ? h('a', { href: 'mailto:' + e.email, text: e.email }) : null,
+          e.phone ? h('a', { href: 'tel:' + e.phone.replace(/[^\d+]/g, ''), text: e.phone }) : null),
+        h('td', {}, h('div', { class: 'msg', text: e.message || '—', title: e.message || '' })),
+        h('td', { class: 'src', text: SOURCE_LABEL[e.source] || e.source }),
+        h('td', { class: 'when', text: ago(e.created_at), title: new Date(e.created_at).toLocaleString('en-IE') }),
+        h('td', {}, st),
+        h('td', { class: 'mailst ' + (e.last_email_status || ''), text: e.last_email_status ? `${MAIL[e.last_email_status] || ''} · ${ago(e.last_emailed_at)}` : '—' }),
+        h('td', {}, h('button', { class: 'icon-btn sm', type: 'button', 'aria-label': `Delete enquiry from ${e.name}`, title: 'Delete enquiry',
+          onclick: () => askConfirm('Delete enquiry?', `The enquiry from ${e.name} will be deleted. This can't be undone.`, async () => {
+            try { await api('DELETE', `/api/enquiries/${e.id}`); pp.enquiries = pp.enquiries.filter(x => x.id !== e.id); pp.selected.delete(e.id); rerenderEnquiries(); toast('Enquiry deleted'); }
+            catch (err) { toast(err.message); }
+          }) }, svg(ICON_TRASH))));
+    });
+    card.append(h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl' },
+      h('thead', {}, h('tr', {}, h('th', {}, h('span', { class: 'sr', text: 'Select' })), h('th', { text: 'Name' }), h('th', { text: 'Message' }),
+        h('th', { text: 'Source' }), h('th', { text: 'Received' }), h('th', { text: 'Status' }), h('th', { text: 'Last email' }), h('th', {}, h('span', { class: 'sr', text: 'Actions' })))),
+      h('tbody', {}, rows))));
+    return card;
+  }
+  function rerenderEnquiries() {
+    const old = $('enqCard'); if (!old) return;
+    const focusLabel = document.activeElement && old.contains(document.activeElement) ? document.activeElement.getAttribute('aria-label') : null;
+    const fresh = enquiriesCard(); old.replaceWith(fresh);
+    if (focusLabel) { const el = [...fresh.querySelectorAll('[aria-label]')].find(x => x.getAttribute('aria-label') === focusLabel); if (el) el.focus(); }
+  }
+
+  function openEnqDialog() {
+    const f = $('enqForm'); f.reset(); $('enqErr').textContent = '';
+    $('enqDialog').showModal(); f.elements.name.focus();
+  }
+  $('enqCancel').onclick = () => $('enqDialog').close();
+  $('enqForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const v = Object.fromEntries(new FormData(e.target));
+    try {
+      const { enquiry } = await api('POST', `/api/listings/${pp.id}/enquiries`, v);
+      pp.enquiries.unshift(enquiry); $('enqDialog').close(); rerenderEnquiries(); toast('Enquiry added');
+    } catch (err) { $('enqErr').textContent = err.message; }
+  });
+
+  /* ---------- email selected enquiries ---------- */
+  function mailTemplate() {
+    return `Hi {first_name},\n\nThanks for your interest in {address}. We're arranging viewings and I'd love to show you around.\n\n` +
+      `Would any of these times suit you?\n- \n- \n\nJust reply to this email with a time that works, or call me if it's easier.\n\nKind regards,\n{agent_name}`;
+  }
+  function openMail() {
+    const l = cur(), chosen = pp.enquiries.filter(e => pp.selected.has(e.id));
+    const withEmail = chosen.filter(e => e.email), without = chosen.length - withEmail.length;
+    const f = $('mailForm');
+    if (!f.dataset.for || f.dataset.for !== String(l.id)) { f.elements.subject.value = 'Viewing at {address}'; f.elements.body.value = mailTemplate(); f.dataset.for = l.id; }
+    $('mailSub').textContent = `${l.property_id} · ${l.address || 'No address'}`;
+    $('mailRcpts').replaceChildren(...chosen.map(e => h('span', { class: 'rcpt' + (e.email ? '' : ' off'), title: e.email || 'No email address: will be skipped', text: e.name })));
+    const note = $('mailNote');
+    if (pp.mail && pp.mail.configured) {
+      note.className = 'mail-note';
+      note.textContent = `${withEmail.length} email${withEmail.length === 1 ? '' : 's'} will be sent from ${pp.mail.from}. Replies go to ${me ? me.email : 'you'}.` + (without ? ` ${without} without an email address will be skipped.` : '');
+    } else {
+      note.className = 'mail-note warn';
+      note.replaceChildren(h('b', { text: 'Email sending isn\'t set up on this server. ' }),
+        'Messages will be saved to the outbox but not delivered. Use "Open in my email app" to send now from your own email, or ask your admin to set RESEND_API_KEY and MAIL_FROM.' +
+        (without ? ` ${without} without an email address will be skipped.` : ''));
+    }
+    $('mailSend').textContent = withEmail.length ? `Send ${withEmail.length} email${withEmail.length === 1 ? '' : 's'}` : 'Send';
+    $('mailSend').disabled = !withEmail.length;
+    $('mailErr').textContent = '';
+    updateMailApp();
+    $('mailDialog').showModal(); f.elements.subject.focus();
+  }
+  /* mailto: fallback. One message, recipients in BCC, placeholders filled generically. */
+  function updateMailApp() {
+    const l = cur(), f = $('mailForm');
+    const to = pp.enquiries.filter(e => pp.selected.has(e.id) && e.email).map(e => e.email);
+    const fill = t => t.replace(/\{first_name\}/g, 'there').replace(/\{name\}/g, 'there').replace(/\{address\}/g, l.address || '')
+      .replace(/\{property_id\}/g, l.property_id).replace(/\{agent_name\}/g, me ? me.name : '').replace(/\{agent_email\}/g, me ? me.email : '');
+    $('mailApp').href = `mailto:?bcc=${encodeURIComponent(to.join(','))}&subject=${encodeURIComponent(fill(f.elements.subject.value))}&body=${encodeURIComponent(fill(f.elements.body.value))}`;
+    $('mailApp').hidden = !to.length;
+  }
+  $('mailForm').addEventListener('input', updateMailApp);
+  $('mailClose').onclick = () => $('mailDialog').close();
+  $('mailForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const f = e.target, btn = $('mailSend'), label = btn.textContent;
+    btn.disabled = true; btn.textContent = 'Sending…'; $('mailErr').textContent = '';
+    try {
+      const r = await api('POST', `/api/listings/${pp.id}/enquiries/email`, { enquiry_ids: [...pp.selected], subject: f.elements.subject.value, body: f.elements.body.value });
+      pp.enquiries = r.enquiries;
+      const c = s => r.results.filter(x => x.status === s).length;
+      const parts = [c('sent') && `${c('sent')} sent`, c('outbox') && `${c('outbox')} saved to outbox (not delivered)`, c('failed') && `${c('failed')} failed`, c('skipped') && `${c('skipped')} skipped`].filter(Boolean);
+      $('mailDialog').close();
+      if (c('sent')) pp.selected.clear();
+      rerenderEnquiries(); toast(parts.join(' · '));
+    } catch (err) { $('mailErr').textContent = err.message; }
+    btn.disabled = false; btn.textContent = label;
+  });
+
+  /* ---------- sidebar ---------- */
+  function sellerCard(l) {
+    const card = h('section', { class: 'card', id: 'sellerCard', 'aria-labelledby': 'sellerH' }, h('h2', { id: 'sellerH', text: 'Seller' }));
+    if (pp.editingSeller) {
+      const form = h('form', { class: 'side-form', novalidate: true },
+        h('label', {}, 'Name', h('input', { name: 'seller_name', maxlength: 120, autocomplete: 'off' })),
+        h('label', {}, 'Phone', h('input', { name: 'seller_phone', type: 'tel', maxlength: 40, autocomplete: 'off' })),
+        h('label', {}, 'Email', h('input', { name: 'seller_email', type: 'email', maxlength: 254, autocomplete: 'off' })),
+        h('p', { class: 'form-err', role: 'alert' }),
+        h('div', { class: 'side-acts' }, h('button', { class: 'btn primary sm', type: 'submit', text: 'Save' }),
+          h('button', { class: 'btn sm', type: 'button', text: 'Cancel', onclick: () => { pp.editingSeller = false; swapSeller(); } })));
+      for (const k of ['seller_name', 'seller_phone', 'seller_email']) form.elements[k].value = l[k] || '';
+      form.addEventListener('submit', async e => {
+        e.preventDefault();
+        try {
+          const { listing } = await api('PATCH', `/api/listings/${pp.id}`, Object.fromEntries(new FormData(form)));
+          Object.assign(cur(), listing); pp.editingSeller = false; swapSeller(); toast('Seller details saved');
+        } catch (err) { form.querySelector('.form-err').textContent = err.message; }
+      });
+      card.append(form);
+      requestAnimationFrame(() => form.elements.seller_name.focus());
+      return card;
+    }
+    const tel = l.seller_phone ? l.seller_phone.replace(/[^\d+]/g, '') : '';
+    card.append(
+      h('div', { class: 'seller' }, h('span', { class: 'avatar', 'aria-hidden': 'true', text: l.seller_name ? initials(l.seller_name) : '?' }),
+        h('div', {}, h('b', { text: l.seller_name || 'No seller added' }), h('span', { text: 'Vendor' }))),
+      h('dl', { class: 'kv' },
+        h('dt', { text: 'Phone' }), h('dd', {}, l.seller_phone ? h('a', { href: 'tel:' + tel, text: l.seller_phone }) : '—'),
+        h('dt', { text: 'Email' }), h('dd', {}, l.seller_email ? h('a', { href: 'mailto:' + l.seller_email, text: l.seller_email }) : '—')),
+      h('div', { class: 'side-acts' },
+        l.seller_phone ? h('a', { class: 'btn sm', href: 'tel:' + tel, text: 'Call' }) : null,
+        l.seller_email ? h('a', { class: 'btn sm', href: 'mailto:' + l.seller_email, text: 'Email' }) : null,
+        h('button', { class: 'btn sm', type: 'button', text: 'Edit', onclick: () => { pp.editingSeller = true; swapSeller(); } })));
+    return card;
+  }
+  function swapSeller() { const old = $('sellerCard'); if (old) old.replaceWith(sellerCard(cur())); if (!pp.editingSeller) { const b = $('sellerCard').querySelector('button'); if (b) b.focus(); } }
+
+  function linkCard(l) {
+    const card = h('section', { class: 'card', id: 'linkCard', 'aria-labelledby': 'linkH' }, h('h2', { id: 'linkH', text: 'Buyer enquiry form' }));
+    const swap = () => { const old = $('linkCard'); if (old) old.replaceWith(linkCard(cur())); };
+    if (!l.enquiry_token) {
+      card.append(h('p', { class: 'sub', text: 'A public page with this property and a viewing request form. Share it in your Instagram bio, stories or ads; enquiries land in the list on this page.' }),
+        h('button', { class: 'btn primary sm', type: 'button', text: 'Create enquiry link', onclick: async () => {
+          try { const r = await api('POST', `/api/listings/${l.id}/enquiry-link`, {}); cur().enquiry_token = r.enquiry_token; swap(); rerenderEnquiries(); }
+          catch (err) { toast(err.message); }
+        } }));
+      return card;
+    }
+    const url = `${location.origin}/enquire/${l.enquiry_token}`;
+    const input = h('input', { type: 'text', readonly: true, value: url, 'aria-label': 'Enquiry form link', onfocus: e => e.target.select() });
+    card.append(h('p', { class: 'sub', text: 'Anyone with this link can see the address, price, photo and description, and send an enquiry. Seller details stay private.' }),
+      h('div', { class: 'linkbox' }, input, h('button', { class: 'btn sm', type: 'button', text: 'Copy', onclick: async () => {
+        try { await navigator.clipboard.writeText(url); toast('Link copied'); } catch (e) { input.select(); toast('Press Ctrl+C to copy'); }
+      } })),
+      h('div', { class: 'side-acts' }, h('a', { class: 'btn sm', href: url, target: '_blank', rel: 'noopener', text: 'Open form' }),
+        h('button', { class: 'btn sm link', type: 'button', text: 'Turn off link', onclick: () => askConfirm('Turn off enquiry link?',
+          'The link will stop working for anyone you shared it with. Existing enquiries are kept. You can create a new link later.', async () => {
+            try { await api('DELETE', `/api/listings/${l.id}/enquiry-link`); cur().enquiry_token = null; swap(); toast('Enquiry link turned off'); }
+            catch (err) { toast(err.message); }
+          }) })));
+    return card;
+  }
+
+  function factsCard(l) {
+    const d = t => fmt(new Date(t), { day: 'numeric', month: 'short', year: 'numeric' });
+    return h('section', { class: 'card', 'aria-labelledby': 'factsH' }, h('h2', { id: 'factsH', text: 'Listing' }),
+      h('dl', { class: 'kv' },
+        h('dt', { text: 'Property ID' }), h('dd', { text: l.property_id }),
+        h('dt', { text: 'Photos' }), h('dd', { text: String((l.images || []).length) }),
+        h('dt', { text: 'Posts' }), h('dd', { text: String(pp.posts.length) }),
+        h('dt', { text: 'Enquiries' }), h('dd', { text: String(pp.enquiries.length) }),
+        h('dt', { text: 'Added' }), h('dd', { text: d(l.created_at) }),
+        h('dt', { text: 'Updated' }), h('dd', { text: d(l.updated_at) })),
+      h('div', { class: 'side-acts' }, h('a', { class: 'btn sm', href: '/calendar', 'data-nav': true, text: 'Open Calendar' })));
+  }
+
+  /* ---------- views & routing (/listings, /listings/:id, /calendar) ---------- */
+  const VIEWS = { listings: { el: 'viewListings', title: 'Listings', nav: 'listings' }, calendar: { el: 'viewCalendar', title: 'Calendar', nav: 'calendar' },
+    property: { el: 'viewProperty', title: 'Property', nav: 'listings' } };
+  function viewFromPath() {
+    const p = location.pathname.replace(/\/+$/, '');
+    if (p === '/calendar') return 'calendar';
+    if (/^\/listings\/\d+$/.test(p)) return 'property';
+    return 'listings';
+  }
   function showView(name) {
     for (const k in VIEWS) $(VIEWS[k].el).hidden = k !== name;
     document.querySelectorAll('.sidenav a[data-view]').forEach(a => {
-      if (a.dataset.view === name) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+      if (a.dataset.view === VIEWS[name].nav) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
     });
     document.title = VIEWS[name].title + ' · Realtor AI';
     if (name !== 'calendar') closePop(false);
     if (name === 'calendar') { renderCal(); loadPosts(); }
+    if (name === 'property') loadProperty(+location.pathname.split('/')[2]);
+    if (name === 'listings') { pp.id = null; if ($('loading').hidden) render(); } // before boot finishes, boot renders
   }
-  document.querySelectorAll('.sidenav a[data-view]').forEach(a => a.addEventListener('click', e => {
-    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-    e.preventDefault(); navOpen(false);
-    if (a.getAttribute('href') !== location.pathname) history.pushState(null, '', a.getAttribute('href'));
-    showView(a.dataset.view);
-  }));
+  function navigate(href) {
+    navOpen(false);
+    if (href !== location.pathname) history.pushState(null, '', href);
+    showView(viewFromPath());
+    window.scrollTo(0, 0); $('viewProperty').scrollTop = 0;
+  }
+  document.addEventListener('click', e => {
+    const a = e.target.closest('.sidenav a[data-view], a[data-nav], a.pid-link');
+    if (!a || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault(); navigate(a.getAttribute('href'));
+  });
   addEventListener('popstate', () => showView(viewFromPath()));
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && !$('viewCalendar').hidden) loadPosts(); // e.g. after scheduling in a studio tab
+    if (document.visibilityState !== 'visible') return;
+    if (!$('viewCalendar').hidden) loadPosts(); // e.g. after scheduling in a studio tab
+    if (!$('viewProperty').hidden && !document.querySelector('dialog[open]') && !pp.editingSeller && pp.id) {
+      Promise.all([api('GET', `/api/posts?listing_id=${pp.id}`), api('GET', `/api/listings/${pp.id}/enquiries`)]).then(([p, e]) => {
+        pp.posts = p.posts; pp.enquiries = e.enquiries; renderProperty();
+      }).catch(() => {});
+    }
   });
 
   /* ---------- boot ---------- */
@@ -852,7 +1260,10 @@
     showView(viewFromPath());
     try {
       const [u, l] = await Promise.all([api('GET', '/api/me'), api('GET', '/api/listings')]);
-      me = u.user; listings = l.listings;
+      me = u.user;
+      const keep = pp.id && byId(pp.id); // property page may have loaded first
+      listings = l.listings;
+      if (keep) { const i = listings.findIndex(x => x.id === keep.id); if (i >= 0) listings[i] = keep; }
       renderProfile(); render();
     } catch (err) { toast(err.message); }
     $('loading').hidden = true;
