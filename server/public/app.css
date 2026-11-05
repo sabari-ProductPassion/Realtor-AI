@@ -309,6 +309,19 @@ a.btn.primary{color:var(--accent-ink)}
 .ber select{position:absolute;inset:0;opacity:0;cursor:pointer;font:inherit}
 .ber:focus-within{outline:2px solid var(--accent);outline-offset:2px}
 
+/* carousel */
+.car-badge{font-size:12px;font-weight:700;border-radius:99px;padding:2px 9px}
+.car-badge.ready{background:var(--soft);color:var(--accent)}
+.car-badge.notyet{background:var(--line-soft);color:var(--muted)}
+.car-check{list-style:none;margin:0 0 12px;padding:0;display:flex;flex-direction:column;gap:6px;font-size:14px}
+.car-check li{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.car-check .mk{width:20px;height:20px;border-radius:50%;display:grid;place-items:center;font-size:12px;font-weight:800;flex:none}
+.car-check .ok .mk{background:var(--soft);color:var(--accent)}
+.car-check .wait .mk{background:var(--line-soft);color:var(--muted)}
+.car-check .todo .mk{background:color-mix(in srgb,var(--warn) 15%,transparent);color:var(--warn)}
+.car-check .tx{flex:1;min-width:0}
+.car-preview{display:block;width:100%;height:214px;border:1px solid var(--line);border-radius:10px;background:var(--bg);margin-bottom:12px}
+
 /* neighbourhood */
 .nb-summary p{margin:0 0 6px}
 .nb-note{margin:0 0 10px;font-size:13px;background:var(--soft);border-radius:8px;padding:8px 10px}

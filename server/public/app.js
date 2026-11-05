@@ -536,7 +536,11 @@
   $('viewerBack').onclick = () => { $('viewer').hidden = true; $('gallery').hidden = false; };
   $('imgDialog').addEventListener('close', () => {
     const id = imgListing; imgListing = null;
-    if (!$('viewProperty').hidden && pp.id === id) { renderGalleryHero(); return; }
+    if (!$('viewProperty').hidden && pp.id === id) {
+      renderGalleryHero(); refreshCarouselCard();
+      const facts = $('factsCard'); if (facts) facts.replaceWith(factsCard(cur())); // photo count
+      return;
+    }
     if (active) paintActive(true);
   });
 
@@ -573,17 +577,32 @@
     else if (e.key === 'Tab') openMenu(false);
   });
   $('avatarUpload').onclick = () => { openMenu(false); $('avatarInput').click(); };
+  function openProfile() {
+    openMenu(false);
+    const f = $('profileForm'); f.elements.name.value = me.name; f.elements.phone.value = me.phone || ''; f.elements.company.value = me.company || '';
+    $('profileErr').textContent = ''; $('profileDialog').showModal(); f.elements.phone.focus();
+  }
+  $('profileEdit').onclick = openProfile;
+  $('profileCancel').onclick = () => $('profileDialog').close();
+  $('profileForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    try {
+      const { user } = await api('PATCH', '/api/me', Object.fromEntries(new FormData(e.target)));
+      Object.assign(me, user); renderProfile(); $('profileDialog').close(); toast('Profile saved');
+      refreshCarouselCard();
+    } catch (err) { $('profileErr').textContent = err.message; }
+  });
   $('avatarInput').onchange = async e => {
     const f = e.target.files[0]; e.target.value = ''; if (!f) return;
     try {
       const img = await loadBitmap(f);
       await api('POST', '/api/me/avatar', { image: toJpeg(img, 256, 0.88, true) });
-      me.has_avatar = true; avatarStamp = Date.now(); renderProfile(); toast('Profile photo updated');
+      me.has_avatar = true; avatarStamp = Date.now(); renderProfile(); toast('Profile photo updated'); refreshCarouselCard();
     } catch (err) { toast(err.message); }
   };
   $('avatarRemove').onclick = async () => {
     openMenu(false);
-    try { await api('DELETE', '/api/me/avatar'); me.has_avatar = false; renderProfile(); toast('Profile photo removed'); }
+    try { await api('DELETE', '/api/me/avatar'); me.has_avatar = false; avatarStamp = Date.now(); renderProfile(); toast('Profile photo removed'); refreshCarouselCard(); }
     catch (err) { toast(err.message); }
   };
 
@@ -902,7 +921,7 @@
     const l = cur();
     document.title = `${l.property_id} · Realtor AI`;
     $('ppCrumb').textContent = l.property_id;
-    const main = h('div', { class: 'pp-main' }, headerCard(l), neighbourhoodCard(), insightsCard(), enquiriesCard());
+    const main = h('div', { class: 'pp-main' }, headerCard(l), carouselCard(), neighbourhoodCard(), insightsCard(), enquiriesCard());
     const side = h('aside', { class: 'pp-side', 'aria-label': 'Seller and listing details' }, sellerCard(l), linkCard(l), factsCard(l));
     $('ppBody').replaceChildren(h('div', { id: 'ppGallery' }), h('div', { class: 'pp' }, main, side));
     renderGalleryHero();
@@ -954,6 +973,46 @@
         h('a', { class: 'btn', href: '/listings', 'data-nav': true, text: 'Edit in table' })));
   }
 
+  /* ---------- Instagram carousel (prepared from the listing's current data; the studio draws it) ---------- */
+  function carouselState() {
+    const l = cur(), n = pp.nb, st = n && n.job ? n.job.status : null;
+    const photos = (l.images || []).length;
+    const nbReady = !!(n && n.data);
+    const nbWaiting = !!(n && n.enabled && !n.data && l.address.trim() && (!st || st === 'pending' || st === 'running'));
+    const contactOk = !!(me && me.phone && me.company);
+    const ready = !!l.address.trim() && photos > 0 && !nbWaiting;
+    // Changes whenever a slide would look different, so the preview reloads only then.
+    const key = [l.id, l.updated_at, (l.images || []).join('.'), n && n.generated_at, me && me.name, me && me.phone, me && me.company, me && me.has_avatar, avatarStamp].join('|');
+    return { l, photos, nbReady, nbWaiting, st, contactOk, ready, key };
+  }
+  function carouselCard() {
+    const c = carouselState(), l = c.l;
+    const item = (ok, text, action) => h('li', { class: ok === true ? 'ok' : ok === 'wait' ? 'wait' : 'todo' },
+      h('span', { class: 'mk', 'aria-hidden': 'true', text: ok === true ? '✓' : ok === 'wait' ? '…' : '!' }), h('span', { class: 'tx', text }), action || null);
+    const btn = (text, fn) => h('button', { class: 'btn sm', type: 'button', text, onclick: fn });
+    const checklist = h('ul', { class: 'car-check' },
+      item(!!l.address.trim(), l.address.trim() ? 'Address' : 'Add an address'),
+      item(c.photos > 0, c.photos ? `${c.photos} photo${c.photos === 1 ? '' : 's'}${c.photos > 8 ? ' (first 8 used)' : ''}` : 'Add at least one photo', c.photos ? null : btn('Add photos', () => openImages(l.id))),
+      c.nbReady ? item(true, 'Neighbourhood slide (second to last)')
+        : c.nbWaiting ? item('wait', 'Neighbourhood profile is being built; its slide will be added automatically')
+        : item(false, 'No neighbourhood slide (profile not available)'),
+      item(c.contactOk, c.contactOk ? `Contact slide: ${me.name}, ${me.phone}, ${me.company}` : 'Add your phone and company for the contact slide', c.contactOk ? null : btn('Edit profile', openProfile)));
+    const card = h('section', { class: 'card', id: 'carCard', 'data-key': c.key, 'aria-labelledby': 'carH' },
+      h('h2', { id: 'carH' }, 'Instagram carousel', h('span', { class: 'car-badge ' + (c.ready ? 'ready' : 'notyet'), text: c.ready ? 'Ready' : 'Not ready yet' })),
+      h('p', { class: 'sub', text: c.ready ? 'Prepared from this listing: cover, photos, neighbourhood, then your contact details. Click a slide to edit it in the studio.'
+        : 'Prepared automatically once the listing has an address, a photo and its neighbourhood profile.' }),
+      checklist);
+    if (c.ready) card.append(h('iframe', { class: 'car-preview', src: `/studio?listing=${l.id}&preview=1&v=${Date.now()}`, title: 'Carousel slide preview', loading: 'lazy' }));
+    card.append(h('div', { class: 'side-acts' }, h('a', { class: 'btn ' + (c.ready ? 'primary' : ''), href: studioUrl(l.id) }, svg(ICON_POST), c.ready ? 'Open in studio' : 'Open in studio anyway')));
+    return card;
+  }
+  /* Re-draw the card only when the slides would change (avoids reloading the preview). */
+  function refreshCarouselCard() {
+    const old = $('carCard'); if (!old || !pp.id || !cur()) return;
+    if (old.dataset.key === carouselState().key) return;
+    old.replaceWith(carouselCard());
+  }
+
   /* ---------- neighbourhood (generated in the background on the server) ---------- */
   const NB_ORDER = ['primary_school', 'secondary_school', 'other_school', 'college', 'grocery', 'cafe', 'restaurant', 'gym', 'playground', 'park', 'community_centre'];
   function osmLink(id) {
@@ -978,6 +1037,7 @@
       if (pp.id !== id) return;
       const old = $('nbCard'); if (old) old.replaceWith(neighbourhoodCard());
       if (pp.nb.job && pp.nb.job.status === 'done') { const known = byId(id); if (known) known.neighbourhood_summary = pp.nb.summary; }
+      refreshCarouselCard();
     }, 4000);
   }
   async function nbRegenerate() {
@@ -1294,7 +1354,7 @@
 
   function factsCard(l) {
     const d = t => fmt(new Date(t), { day: 'numeric', month: 'short', year: 'numeric' });
-    return h('section', { class: 'card', 'aria-labelledby': 'factsH' }, h('h2', { id: 'factsH', text: 'Listing' }),
+    return h('section', { class: 'card', id: 'factsCard', 'aria-labelledby': 'factsH' }, h('h2', { id: 'factsH', text: 'Listing' }),
       h('dl', { class: 'kv' },
         h('dt', { text: 'Property ID' }), h('dd', { text: l.property_id }),
         h('dt', { text: 'Photos' }), h('dd', { text: String((l.images || []).length) }),

@@ -95,6 +95,10 @@ test('app pages require a session; login page redirects once logged in', async (
   assert.match(await app.text(), /id="listingsGrid"/);
   assert.match(app.headers.get('content-security-policy'), /script-src|default-src 'self'/);
   assert.equal((await get('/studio?listing=42', c)).status, 200);
+  const sf = await get('/studio?listing=1&preview=1', c);
+  assert.equal(sf.headers.get('x-frame-options'), 'SAMEORIGIN', 'studio preview can be framed by the app only');
+  assert.match(sf.headers.get('content-security-policy'), /frame-ancestors 'self'/);
+  assert.equal((await get('/listings', c)).headers.get('x-frame-options'), 'DENY', 'other pages stay unframeable');
   const studio = await get('/studio', c);
   assert.equal(studio.status, 200);
   assert.match(await studio.text(), /<title>Listing Studio<\/title>/);

@@ -157,3 +157,18 @@ test('cross-origin writes to listings are refused', async () => {
   const d = await fetch(base + `/api/listings/${id}`, { method: 'DELETE', headers: { Cookie: aoife, Origin: 'https://evil.example' } });
   assert.equal(d.status, 403);
 });
+
+test('agent profile: phone and company can be saved and are validated', async () => {
+  const me0 = (await (await req('GET', '/api/me', aoife)).json()).user;
+  assert.equal(me0.phone, '');
+  assert.equal(me0.company, '');
+  const r = await req('PATCH', '/api/me', aoife, { phone: '+353 87 555 0142', company: 'Harbour & Hill Estates' });
+  assert.equal(r.status, 200);
+  assert.deepEqual((({ name, phone, company }) => ({ name, phone, company }))((await r.json()).user), { name: 'Aoife Brennan', phone: '+353 87 555 0142', company: 'Harbour & Hill Estates' });
+  assert.equal((await (await req('GET', '/api/me', aoife)).json()).user.company, 'Harbour & Hill Estates');
+  const bad = await req('PATCH', '/api/me', aoife, { phone: 'call me', name: '' });
+  assert.equal(bad.status, 400);
+  assert.deepEqual(Object.keys((await bad.json()).fields).sort(), ['name', 'phone']);
+  assert.equal((await (await req('GET', '/api/me', conor)).json()).user.company, '', 'other agents unaffected');
+  assert.equal((await req('PATCH', '/api/me', null, { company: 'x' })).status, 401);
+});

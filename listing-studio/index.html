@@ -86,6 +86,13 @@ input[type=datetime-local]{width:100%;font:inherit;color:var(--ink);background:v
 .chip{font-size:11px;font-weight:700;padding:2px 8px;border-radius:99px;background:var(--soft);color:var(--accent);justify-self:end}
 .chip.due{background:var(--warn);color:#fff}
 .chip.done{background:var(--line);color:var(--muted)}
+/* ?preview=1 (embedded on the property page): only the slide strip */
+html.preview body{padding:0;background:transparent}
+html.preview .top,html.preview .rail,html.preview .canvaswrap,html.preview .nav,html.preview .export,html.preview #exportHint,html.preview .toast{display:none!important}
+html.preview .app{display:block;max-width:none}
+html.preview .stage{position:static}
+html.preview .strip{padding:2px 2px 8px}
+html.preview .strip button{width:150px;cursor:pointer}
 .acct{display:flex;gap:12px;align-items:center;font-size:13px;color:var(--muted)}
 .acct a{color:var(--accent);font-weight:600}
 .top p.from{color:var(--accent);font-weight:600;margin-top:4px}
@@ -248,6 +255,7 @@ function loadImg(src){
     im.src = src;
   });
 }
+async function fileToImgUrl(url){ return { img: await loadImg(url), url }; }
 async function fileToImg(file){
   const url = URL.createObjectURL(file);
   const img = await loadImg(url);
@@ -498,7 +506,8 @@ const T1 = {
     ctx.font = `600 32px ${AR}`; ctx.fillText(wrapLines(ctx, d.address || '', W - 300, 1)[0] || '', 60, 1270);
     counter(ctx, i, n, W - 60, 1270, '#fff', AR);
   },
-  contact(ctx, d, img){ contactSlide(ctx, d, img, { fam: AR, align: 'left' }); }
+  contact(ctx, d, img){ contactSlide(ctx, d, img, { fam: AR, align: 'left' }); },
+  neighbourhood(ctx, d, img, i, n){ neighbourhoodSlide(ctx, d, { fam: AR }, i, n); }
 };
 
 /* ---------- template 2: Split card ---------- */
@@ -531,7 +540,8 @@ const T2 = {
     ctx.fillStyle = ink; ctx.font = `600 24px ${MA}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     const a = wrapLines(ctx, d.address || '', 380, 1)[0] || ''; ctx.globalAlpha = .9; ctx.fillText(a, W / 2 + 40, H - bar / 2 + 4); ctx.globalAlpha = 1;
   },
-  contact(ctx, d, img){ contactSlide(ctx, d, img, { fam: MA, align: 'center' }); }
+  contact(ctx, d, img){ contactSlide(ctx, d, img, { fam: MA, align: 'center' }); },
+  neighbourhood(ctx, d, img, i, n){ neighbourhoodSlide(ctx, d, { fam: MA }, i, n); }
 };
 
 /* ---------- template 3: Open house ---------- */
@@ -572,7 +582,8 @@ const T3 = {
     pill(ctx, label, 60, 1230, 64, d.accentColor, onColor(d.accentColor), `900 26px ${AR}`, 28, 'left');
     counter(ctx, i, n, W - 60, 1262, '#fff', AR);
   },
-  contact(ctx, d, img){ contactSlide(ctx, d, img, { fam: AR, align: 'center' }); }
+  contact(ctx, d, img){ contactSlide(ctx, d, img, { fam: AR, align: 'center' }); },
+  neighbourhood(ctx, d, img, i, n){ neighbourhoodSlide(ctx, d, { fam: AR }, i, n); }
 };
 
 /* ---------- template 4: Editorial frame ---------- */
@@ -609,7 +620,8 @@ const T4 = {
     ctx.fillStyle = '#c9c5bb'; ctx.fillRect(60, 1256, W - 120, 2);
     brandTag(ctx, d, 60, 1300, STONE_INK, MA, 20);
   },
-  contact(ctx, d, img){ contactSlide(ctx, d, img, { fam: SE, align: 'center', serif: true }); }
+  contact(ctx, d, img){ contactSlide(ctx, d, img, { fam: SE, align: 'center', serif: true }); },
+  neighbourhood(ctx, d, img, i, n){ neighbourhoodSlide(ctx, d, { fam: SE, serif: true }, i, n); }
 };
 
 /* ---------- template 5: Side band ---------- */
@@ -660,7 +672,8 @@ const T5 = {
     brandTag(ctx, d, 200, 82, '#fff', AR, 24);
     counter(ctx, i, n, W - 56, 1280, '#fff', AR);
   },
-  contact(ctx, d, img){ contactSlide(ctx, d, img, { fam: AR, align: 'center' }); }
+  contact(ctx, d, img){ contactSlide(ctx, d, img, { fam: AR, align: 'center' }); },
+  neighbourhood(ctx, d, img, i, n){ neighbourhoodSlide(ctx, d, { fam: AR }, i, n); }
 };
 
 /* ---------- contact slide (last in every carousel) ---------- */
@@ -684,11 +697,43 @@ function contactSlide(ctx, d, img, o){
   brandTag(ctx, d, bx, 1262, ink, o.serif ? MA : o.fam, 28);
 }
 
+/* ---------- neighbourhood slide (second to last; only when the listing has a neighbourhood profile) ----------
+   d.neighbourhood = { walking, rows: [{ label, name, dist }] } where name is null when none was found. */
+function neighbourhoodSlide(ctx, d, o, i, n){
+  const nb = d.neighbourhood, ink = '#16201d', muted = '#56635e', ui = o.serif ? MA : o.fam;
+  ctx.fillStyle = '#f4f1ea'; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = d.brandColor; ctx.fillRect(0, 0, W, 14);
+  brandTag(ctx, d, 60, 92, ink, ui, 24);
+  if (n) counter(ctx, i, n, W - 60, 92, muted, ui);
+  ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.fillStyle = ink;
+  fit(ctx, 'The neighbourhood', o.serif ? 400 : 800, o.fam, W - 120, 88, 56); ctx.fillText('The neighbourhood', 60, 252);
+  ctx.fillStyle = d.accentColor; ctx.fillRect(60, 282, 120, 8);
+  ctx.fillStyle = muted; ctx.font = `500 32px ${MA}`;
+  ctx.fillText(wrapLines(ctx, d.address || '', W - 120, 1)[0] || '', 60, 346);
+  const rows = nb.rows, top = 410, rowH = Math.min(150, (1210 - top) / Math.max(1, rows.length));
+  rows.forEach((r, k) => {
+    const y = top + k * rowH;
+    if (r.label){ ctx.fillStyle = muted; ctx.font = `800 22px ${MA}`; setSpacing(ctx, 3); ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.fillText(r.label.toUpperCase(), 60, y + 32); setSpacing(ctx, 0); }
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    if (!r.name){ ctx.fillStyle = muted; ctx.font = `500 38px ${MA}`; ctx.fillText('None within 2 km', 60, y + 88); }
+    else {
+      ctx.fillStyle = ink; ctx.font = `${o.serif ? 400 : 700} 42px ${o.fam}`;
+      ctx.fillText(wrapLines(ctx, r.name, W - 120 - 270, 1)[0] || '', 60, y + 88);
+      if (r.dist) pill(ctx, r.dist, W - 60, y + 46, 60, d.brandColor, onColor(d.brandColor), `800 24px ${MA}`, 24, 'right');
+    }
+    if (k < rows.length - 1 && rows[k + 1].label){ ctx.fillStyle = '#dcd6ca'; ctx.fillRect(60, y + rowH - 12, W - 120, 2); }
+  });
+  ctx.fillStyle = muted; ctx.font = `500 22px ${MA}`; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+  ctx.fillText(nb.walking ? 'Walking times along paths and roads.' : 'Straight-line distances.', 60, 1268);
+  ctx.fillText('Map data © OpenStreetMap contributors', 60, 1302);
+}
+
 /* ---------- slide model + rendering ---------- */
 const TEMPLATES = [T1, T2, T3, T4, T5];
 function slideList(){
   const out = [{ kind: 'cover' }];
   for (let k = 1; k < S.photos.length; k++) out.push({ kind: 'photo', idx: k });
+  if (S.d.neighbourhood && S.d.neighbourhood.rows.length) out.push({ kind: 'neighbourhood' });
   out.push({ kind: 'contact' });
   return out;
 }
@@ -699,6 +744,7 @@ function drawSlide(ctx, slides, si, tplIdx){
   ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, W, H);
   if (s.kind === 'cover') T.cover(ctx, d, imgAt(0), 1, n);
   else if (s.kind === 'photo') T.photo(ctx, d, imgAt(s.idx), si + 1, n);
+  else if (s.kind === 'neighbourhood') T.neighbourhood(ctx, d, imgAt(0), si + 1, n);
   else T.contact(ctx, d, imgAt(0));
   ctx.restore();
 }
@@ -719,7 +765,7 @@ function renderMain(){
   if (S.slide >= slides.length) S.slide = slides.length - 1;
   const c = $('mainCanvas'); drawSlide(c.getContext('2d'), slides, S.slide);
   const s = slides[S.slide];
-  $('slideLabel').textContent = `Slide ${S.slide + 1} of ${slides.length} · ${s.kind === 'cover' ? 'Cover' : s.kind === 'photo' ? 'Photo ' + (s.idx + 1) : 'Contact'}`;
+  $('slideLabel').textContent = `Slide ${S.slide + 1} of ${slides.length} · ${s.kind === 'cover' ? 'Cover' : s.kind === 'photo' ? 'Photo ' + (s.idx + 1) : s.kind === 'neighbourhood' ? 'Neighbourhood' : 'Contact'}`;
   $('btnPrev').disabled = S.slide === 0; $('btnNext').disabled = S.slide === slides.length - 1;
 }
 const offscreen = document.createElement('canvas'); offscreen.width = W; offscreen.height = H;
@@ -735,7 +781,7 @@ function renderThumbs(){
     const b = document.createElement('button'); b.type = 'button'; b.setAttribute('aria-label', 'Go to slide ' + (i + 1));
     if (i === S.slide) b.setAttribute('aria-current', 'true');
     b.appendChild(thumbOf(slides, i, undefined, 144, 180));
-    b.onclick = () => { S.slide = i; renderMain(); markStrip(); };
+    b.onclick = PREVIEW ? () => { window.top.location.href = `/studio?listing=${LISTING_ID}&slide=${i}`; } : () => { S.slide = i; renderMain(); markStrip(); };
     strip.appendChild(b);
   });
   document.querySelectorAll('.tpl').forEach((b, i) => { thumbOf([{ kind: 'cover' }, { kind: 'contact' }], 0, i, 160, 200, b.querySelector('canvas')); });
@@ -874,16 +920,43 @@ $('btnZip').onclick = async () => {
 
 /* ---------- load a listing from the Realtor AI backend (/studio?listing=ID) ---------- */
 const LISTING_ID = /^https?:$/.test(location.protocol) ? (/^\d{1,12}$/.exec(new URLSearchParams(location.search).get('listing') || '') || [null])[0] : null;
+/* ?preview=1: only the slide strip, embedded on the app's property page. */
+const PREVIEW = !!LISTING_ID && new URLSearchParams(location.search).get('preview') === '1';
+if (PREVIEW) document.documentElement.classList.add('preview');
+
+/* Neighbourhood profile → slide rows: nearest primary school, nearest secondary school, up to 3 grocery stores. */
+function neighbourhoodRows(data){
+  if (!data || !data.categories) return null;
+  const c = data.categories, walking = data.distance_type === 'walking';
+  const dist = p => {
+    if (p.distance_type === 'walking' && p.walking_time_s) return `${Math.max(1, Math.round(p.walking_time_s / 60))} min walk`;
+    const m = p.distance_m, t = m < 1000 ? `${Math.max(10, Math.round(m / 10) * 10)} m` : `${(m / 1000).toFixed(1)} km`;
+    return p.distance_type === 'walking' ? `${t} walk` : t;
+  };
+  const first = k => c[k] && c[k].places[0];
+  const rows = [
+    { label: 'Primary school', name: first('primary_school') ? first('primary_school').name : null, dist: first('primary_school') ? dist(first('primary_school')) : '' },
+    { label: 'Secondary school', name: first('secondary_school') ? first('secondary_school').name : null, dist: first('secondary_school') ? dist(first('secondary_school')) : '' }
+  ];
+  const shops = (c.grocery && c.grocery.places.slice(0, 3)) || [];
+  if (!shops.length) rows.push({ label: 'Grocery stores', name: null, dist: '' });
+  shops.forEach((p, k) => rows.push({ label: k === 0 ? 'Grocery stores' : '', name: p.name, dist: dist(p) }));
+  return rows.some(r => r.name) ? { walking, rows } : null;
+}
+
 async function fetchListing(id){
   const get = async url => { const r = await fetch(url, { credentials: 'same-origin' }); if (!r.ok) throw new Error(r.status === 404 ? 'That listing was not found.' : 'Could not load the listing.'); return r.json(); };
-  const [{ listing: l }, me] = await Promise.all([get('/api/listings/' + id), get('/api/me').catch(() => null)]);
+  const [{ listing: l }, me, nb] = await Promise.all([get('/api/listings/' + id), get('/api/me').catch(() => null),
+    get(`/api/listings/${id}/neighbourhood`).catch(() => null)]);
   const eur = new Intl.NumberFormat('en-IE', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 });
   const num = v => v === null || v === undefined ? '' : String(Number(v.toFixed ? v.toFixed(1) : v));
   return {
     l,
     d: { address: l.address || '', price: l.price === null ? '' : eur.format(l.price), beds: num(l.bedrooms), baths: num(l.bathrooms),
          area: l.area_sqm === null ? '' : num(l.area_sqm) + ' m²', features: l.features || [], status: 'Just Listed', open: '',
-         agent: me && me.user ? me.user.name : '', phone: '', brand: '' },
+         agent: me && me.user ? me.user.name : '', phone: me && me.user ? me.user.phone || '' : '', brand: me && me.user ? me.user.company || '' : '',
+         neighbourhood: neighbourhoodRows(nb && nb.data) },
+    agentPhoto: me && me.user && me.user.has_avatar ? '/api/me/avatar' : null,
     photos: l.images.slice(0, MAX_PHOTOS).map(iid => ({ src: `/api/listings/${l.id}/images/${iid}` }))
   };
 }
@@ -924,9 +997,15 @@ let CURRENT_LISTING = null; // listing loaded via ?listing=ID, linked to schedul
   if (fromListing){
     if (fromListing.photos.length) await addPhotoSources(fromListing.photos);
     else renderPhotoList();
+    if (fromListing.agentPhoto){
+      try { const r = await fileToImgUrl(fromListing.agentPhoto); S.agentImg = r.img; $('agentPrev').src = r.url; } catch (e) {}
+    }
     $('caption').value = buildCaption(S.d);
-    const missing = [!S.d.phone && 'your phone', !S.d.brand && 'company name'].filter(Boolean);
-    toast(`Loaded ${fromListing.l.property_id}.` + (missing.length ? ` Add ${missing.join(' and ')} in step 4, or pick a saved brand kit.` : ''));
+    const start = +(new URLSearchParams(location.search).get('slide') || 0);
+    if (start > 0 && start < slideList().length) S.slide = start;
+    const missing = [!S.d.phone && 'phone number', !S.d.brand && 'company name'].filter(Boolean);
+    const nbNote = S.d.neighbourhood ? '' : ' The neighbourhood slide is added once the listing\'s neighbourhood profile is ready.';
+    if (!PREVIEW) toast(`Loaded ${fromListing.l.property_id}.` + (missing.length ? ` Add your ${missing.join(' and ')} in your profile (top-right menu in the app) for the last slide.` : '') + nbNote);
   } else await addPhotoSources([0, 1, 2, 3].map(v => ({ src: sampleArt(v) })));
   renderMain(); renderThumbs();
   const hint = $('exportHint');
@@ -1111,7 +1190,7 @@ $('schedAdd').onclick = async () => {
 $('csvBtn').onclick = () => {
   const rows = [['post_at', 'account', 'status', 'address', 'caption', 'image_files']];
   Q.slice().sort((a, b) => a.when - b.when).forEach(it => {
-    const base = slugOf(it.snap.d.address), n = 1 + Math.max(0, it.snap.photos.length - 1) + 1;
+    const base = slugOf(it.snap.d.address), n = 1 + Math.max(0, it.snap.photos.length - 1) + (it.snap.d.neighbourhood ? 1 : 0) + 1;
     const files = Array.from({ length: n }, (_, i) => `${base}-${p2(i + 1)}.png`).join(' | ');
     rows.push([`${it.when.getFullYear()}-${p2(it.when.getMonth() + 1)}-${p2(it.when.getDate())} ${p2(it.when.getHours())}:${p2(it.when.getMinutes())}`, it.handle, it.status, it.snap.d.address, it.caption, files]);
   });

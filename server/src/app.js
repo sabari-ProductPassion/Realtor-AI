@@ -96,7 +96,7 @@ function createApp(opts = {}) {
     db.createSession(A.hashToken(token), userId, SESSION_TTL_MS);
     return sessionCookie(token, SESSION_TTL_MS / 1000);
   }
-  const publicUser = u => ({ id: u.id, email: u.email, name: u.name, has_avatar: !!u.has_avatar });
+  const publicUser = u => ({ id: u.id, email: u.email, name: u.name, phone: u.phone || '', company: u.company || '', has_avatar: !!u.has_avatar });
 
   function readJson(req, maxBytes = MAX_BODY) {
     return new Promise((resolve, reject) => {
@@ -403,7 +403,15 @@ function createApp(opts = {}) {
 
   /* [method list, pattern, handler(req, res, user, params, url)] for signed-in routes. */
   const AUTHED = [
-    [['GET'], /^\/api\/me$/, (req, res, u) => json(res, 200, { user: publicUser(u) })],
+    [['GET', 'PATCH'], /^\/api\/me$/, async (req, res, u) => {
+      if (req.method === 'PATCH') {
+        const { value, errors } = L.validateProfile(await readJson(req));
+        if (Object.keys(errors).length) return json(res, 400, { error: Object.values(errors)[0], fields: errors });
+        db.updateProfile(u.id, value);
+        u = { ...u, ...value };
+      }
+      json(res, 200, { user: publicUser(u) });
+    }],
     [['GET', 'POST', 'DELETE'], /^\/api\/me\/avatar$/, avatarRoute],
     [['GET', 'POST'], /^\/api\/listings$/, (req, res, u) => listingsRoute(req, res, u, null)],
     [['GET', 'PATCH', 'DELETE'], /^\/api\/listings\/(\d{1,12})$/, (req, res, u, p) => listingsRoute(req, res, u, +p[1])],
@@ -469,7 +477,9 @@ function createApp(opts = {}) {
     }
     if (p === '/studio') {
       if (!currentUser(req)) return redirect(res, '/login');
-      return sendFile(res, studioPath, 'text/html; charset=utf-8', { 'Cache-Control': 'no-store' });
+      // The property page embeds the studio's slide preview, so allow framing by this site only.
+      res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+      return sendFile(res, studioPath, 'text/html; charset=utf-8', { 'Cache-Control': 'no-store', 'Content-Security-Policy': "frame-ancestors 'self'" });
     }
     if (p === '/logout') {
       endSession(req);

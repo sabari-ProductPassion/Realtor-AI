@@ -24,6 +24,7 @@
           <span class="avatar lg" id="menuAvatar" aria-hidden="true"></span>
           <div class="menu-id"><b id="menuName"></b><span id="menuEmail"></span></div>
         </div>
+        <button type="button" role="menuitem" id="profileEdit">Edit profile</button>
         <button type="button" role="menuitem" id="avatarUpload">Upload profile photo</button>
         <button type="button" role="menuitem" id="avatarRemove" hidden>Remove profile photo</button>
         <hr>
@@ -207,6 +208,23 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
   </div>
   <div class="drawer-body" id="digestBody"></div>
+</dialog>
+
+<dialog class="modal small" id="profileDialog" aria-labelledby="profileTitle">
+  <form id="profileForm" novalidate>
+    <h2 id="profileTitle">Your profile</h2>
+    <p class="sub">Shown on the last slide of every listing's Instagram carousel.</p>
+    <div class="form-grid">
+      <label class="span2">Name<input name="name" type="text" maxlength="100" autocomplete="name" required></label>
+      <label>Phone<input name="phone" type="tel" maxlength="40" autocomplete="tel" placeholder="+353 87 555 0142"></label>
+      <label>Company<input name="company" type="text" maxlength="120" autocomplete="organization" placeholder="Agency name"></label>
+    </div>
+    <p class="form-err" id="profileErr" role="alert"></p>
+    <div class="modal-acts">
+      <button class="btn" type="button" id="profileCancel">Cancel</button>
+      <button class="btn primary" type="submit">Save</button>
+    </div>
+  </form>
 </dialog>
 
 <div class="toast" id="toast" role="status" hidden></div>

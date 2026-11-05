@@ -79,6 +79,11 @@ npm run import-schools -- --level primary primary.csv --level post-primary post-
 - Each level switches to official data on its own. The 2025/26 post-primary list has `School Latitude`/`School Longitude` and imports directly; the 2025/26 primary list has only Eircodes, so primary schools stay on OpenStreetMap for now. OpenStreetMap schools that match an official school by name are dropped as duplicates.
 - Special schools are skipped (by the type column, or by name); `--include-special` keeps them. `--dry-run` checks a file without writing. Each `--level` replaces that level's schools.
 - Restart the server afterwards: profiles are rebuilt with the official lists, and again whenever a newer list is imported. The page doesn't show a separate credit for the school lists.
+- **Instagram carousel** (property page): prepared automatically from the listing's current data.
+  - A checklist shows what's in place: address, at least one photo, the neighbourhood profile, and your phone and company. The section shows **Ready** once the listing has an address and a photo and the neighbourhood profile has finished (or isn't available for the address).
+  - When ready, a preview of the slides is shown: cover, extra photos (up to 8 in total), the **neighbourhood slide** (nearest primary school, nearest secondary school and up to 3 grocery stores with walking times, credited to OpenStreetMap), then the **contact slide**.
+  - Clicking a slide opens it in Listing Studio, where the template can be changed and slides exported or scheduled. Nothing is stored as images; the slides are drawn from the latest data each time.
+  - Your name, phone, company and profile photo for the contact slide come from **Edit profile** (top-right menu).
 - **Calendar** (`/calendar`): posts you schedule in Listing Studio (step 5, **Add to schedule**) are saved to your account and appear here.
   - Month, week and day views, with Today and previous/next buttons. The view you pick is remembered.
   - Each post shows its time, Property ID and address. Posts that are past their time and not marked as posted are flagged in red.
@@ -128,7 +133,8 @@ npm test
 | `POST /api/signup` | `{name, email, password}`. Creates the account and signs in (201) |
 | `POST /api/login` | `{email, password}`. Signs in (200) or 401 |
 | `POST /api/logout` | Ends the session |
-| `GET /api/me` | Current user, or 401 |
+| `GET /api/me` | Current user (name, email, phone, company, has_avatar), or 401 |
+| `PATCH /api/me` | Update `name`, `phone`, `company` |
 | `GET/POST/DELETE /api/me/avatar` | Profile photo. POST `{image: dataURL}` (≤400 KB) |
 | `GET /api/listings` | The current agent's listings |
 | `POST /api/listings` | Create (any fields; `property_id` auto-assigned if blank) |

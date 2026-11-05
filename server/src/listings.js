@@ -112,4 +112,16 @@ function decodeImage(dataUrl, maxBytes) {
   return { mime: m[1], data: buf };
 }
 
-module.exports = { validateListing, decodeImage, LIMITS, BER, text, longText, email, phone };
+/* Agent profile: name, phone and company (shown on the carousel's contact slide). */
+function validateProfile(body) {
+  const value = {}, errors = {};
+  const rules = { name: v => text(v, 100, 'Name', { required: true }), phone: v => { const r = phone(v); return r.error ? { error: r.error.replace('Seller phone', 'Phone') } : r; }, company: v => text(v, 120, 'Company') };
+  for (const k of Object.keys(rules)) {
+    if (!(k in body)) continue;
+    const r = rules[k](body[k]);
+    if (r.error) errors[k] = r.error; else value[k] = r.value;
+  }
+  return { value, errors };
+}
+
+module.exports = { validateListing, validateProfile, decodeImage, LIMITS, BER, text, longText, email, phone };

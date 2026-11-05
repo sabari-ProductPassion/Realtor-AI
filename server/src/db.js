@@ -97,6 +97,8 @@ function openDb(dbPath) {
   const userCols = db.prepare('PRAGMA table_info(users)').all().map(c => c.name);
   if (!userCols.includes('avatar')) db.exec('ALTER TABLE users ADD COLUMN avatar BLOB');
   if (!userCols.includes('avatar_mime')) db.exec('ALTER TABLE users ADD COLUMN avatar_mime TEXT');
+  if (!userCols.includes('phone')) db.exec("ALTER TABLE users ADD COLUMN phone TEXT NOT NULL DEFAULT ''");     // agent contact, used on the carousel's last slide
+  if (!userCols.includes('company')) db.exec("ALTER TABLE users ADD COLUMN company TEXT NOT NULL DEFAULT ''");
   const addCols = (table, defs) => {
     const have = db.prepare(`PRAGMA table_info(${table})`).all().map(c => c.name);
     for (const [name, def] of defs) if (!have.includes(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${def}`);
@@ -138,7 +140,7 @@ function openDb(dbPath) {
     insertUser: db.prepare('INSERT INTO users (email, name, password_hash, created_at) VALUES (?, ?, ?, ?)'),
     userByEmail: db.prepare('SELECT * FROM users WHERE email = ?'),
     insertSession: db.prepare('INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)'),
-    sessionUser: db.prepare(`SELECT u.id, u.email, u.name, u.created_at, u.avatar IS NOT NULL AS has_avatar FROM sessions s
+    sessionUser: db.prepare(`SELECT u.id, u.email, u.name, u.phone, u.company, u.created_at, u.avatar IS NOT NULL AS has_avatar FROM sessions s
                              JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?`),
     deleteSession: db.prepare('DELETE FROM sessions WHERE token_hash = ?'),
     purgeSessions: db.prepare('DELETE FROM sessions WHERE expires_at <= ?'),
@@ -229,6 +231,10 @@ function openDb(dbPath) {
     purgeExpired: () => { q.purgeSessions.run(Date.now()); },
 
     setAvatar: (userId, data, mime) => { q.setAvatar.run(data, mime, userId); },
+    updateProfile(userId, f) {
+      const cols = ['name', 'phone', 'company'].filter(c => f[c] !== undefined);
+      if (cols.length) db.prepare(`UPDATE users SET ${cols.map(c => c + ' = ?').join(', ')} WHERE id = ?`).run(...cols.map(c => f[c]), userId);
+    },
     getAvatar: userId => q.getAvatar.get(userId) || null,
 
     listListings(userId) {
