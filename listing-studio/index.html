@@ -47,6 +47,9 @@ button:disabled{opacity:.5;cursor:default}
 .tpl canvas{width:100%;height:auto;display:block;aspect-ratio:4/5}
 .tpl span{padding:4px 2px;font-weight:600;line-height:1.2}
 .tpl[aria-pressed=true]{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.fmts{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:10px;font-size:12px;color:var(--muted)}
+.fmts button{padding:5px 9px;font-size:12px}
+.fmts button[aria-pressed=true]{border-color:var(--accent);background:var(--soft);color:var(--accent)}
 .hint{color:var(--muted);font-size:12px;margin:6px 0 0}
 .hint.warn{color:var(--warn)}
 .filebtn{position:relative;overflow:hidden;display:inline-block}
@@ -112,6 +115,12 @@ html.preview .strip button{width:150px;cursor:pointer}
     <section class="sec">
       <h2>1 · Template</h2>
       <div class="tpls" id="tplList"></div>
+      <div class="fmts" role="group" aria-label="Format">
+        <span>Format</span>
+        <button type="button" data-fmt="instagram" aria-pressed="true">Instagram 4:5</button>
+        <button type="button" data-fmt="facebook" aria-pressed="false">Facebook 1:1</button>
+        <button type="button" data-fmt="tiktok" aria-pressed="false">TikTok 9:16</button>
+      </div>
     </section>
 
     <section class="sec">
@@ -140,7 +149,10 @@ html.preview .strip button{width:150px;cursor:pointer}
         <div class="field"><label for="fBaths">Baths</label><input type="text" id="fBaths"></div>
         <div class="field"><label for="fArea">Area</label><input type="text" id="fArea" placeholder="142 m²"></div>
       </div>
-      <div class="field" style="margin-bottom:0"><label for="fOpen">Open house (optional)</label><input type="text" id="fOpen" placeholder="Sat 14 Nov · 11:00–12:30"></div>
+      <div class="row" style="margin-bottom:0">
+        <div class="field"><label for="fOpen">Open house (optional)</label><input type="text" id="fOpen" placeholder="Sat 14 Nov · 11:00–12:30"></div>
+        <div class="field"><label for="fBer">BER rating</label><input type="text" id="fBer" placeholder="B2"></div>
+      </div>
     </section>
 
     <section class="sec">
@@ -223,23 +235,27 @@ if (!(window.claude && window.claude.use)) {
 }
 </script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script src="formats.js"></script>
+<script src="render-core.js"></script>
 <script>
 'use strict';
-/* ---------- state ---------- */
-const W = 1080, H = 1350;
+/* Drawing code is shared with the server renderer: formats.js (sizes, safe areas) and render-core.js (templates). */
+const { cover, rr, initialsOf, wrapLines, rgba, onColor, facts, TEMPLATES } = ListingRender;
+const FORMATS = LISTING_FORMATS;
+let FMT = FORMATS.instagram; // format being previewed / exported
 const S = {
   tpl: 0, slide: 0,
-  d: { address:'', price:'', status:'Just Listed', beds:'', baths:'', area:'', open:'',
+  d: { address:'', price:'', status:'Just Listed', beds:'', baths:'', area:'', open:'', ber:'',
        brand:'', agent:'', phone:'', brandColor:'#0e5a4a', accentColor:'#f2b544' },
   photos: [], agentImg: null, logoImg: null, rows: [], nextId: 1
 };
 const $ = id => document.getElementById(id);
 
 const SAMPLE_SHEET = [
-  ['address','price','beds','baths','area','status','open_house','agent','phone','brand'],
-  ['14 Maple Avenue, Stillorgan, Co. Dublin','€575,000','4','3','152 m²','Just Listed','Sat 14 Nov · 11:00–12:30','Aoife Brennan','+353 1 555 0142','Harbour & Hill Estates'],
-  ['Apt 7, The Quays, Ringsend, Dublin 4','€398,000','2','2','81 m²','Price Reduced','Sun 15 Nov · 14:00–15:00','Conor Walsh','+353 1 555 0177','Harbour & Hill Estates'],
-  ['3 Orchard Lane, Celbridge, Co. Kildare','€449,500','3','2','118 m²','Sale Agreed','','Aoife Brennan','+353 1 555 0142','Harbour & Hill Estates']
+  ['address','price','beds','baths','area','status','open_house','agent','phone','brand','ber'],
+  ['14 Maple Avenue, Stillorgan, Co. Dublin','€575,000','4','3','152 m²','Just Listed','Sat 14 Nov · 11:00–12:30','Aoife Brennan','+353 1 555 0142','Harbour & Hill Estates','B2'],
+  ['Apt 7, The Quays, Ringsend, Dublin 4','€398,000','2','2','81 m²','Price Reduced','Sun 15 Nov · 14:00–15:00','Conor Walsh','+353 1 555 0177','Harbour & Hill Estates','C1'],
+  ['3 Orchard Lane, Celbridge, Co. Kildare','€449,500','3','2','118 m²','Sale Agreed','','Aoife Brennan','+353 1 555 0142','Harbour & Hill Estates','A3']
 ].map(r => r.join('\t')).join('\n');
 
 /* ---------- helpers ---------- */
@@ -261,69 +277,6 @@ async function fileToImg(file){
   const img = await loadImg(url);
   return { img, url };
 }
-/* draw image cropped to fill a rect (object-fit: cover) */
-function cover(ctx, img, x, y, w, h, fx = .5, fy = .5){
-  const ir = img.width / img.height, r = w / h;
-  let sw, sh, sx, sy;
-  if (ir > r){ sh = img.height; sw = sh * r; sx = (img.width - sw) * fx; sy = 0; }
-  else { sw = img.width; sh = sw / r; sx = 0; sy = (img.height - sh) * fy; }
-  ctx.drawImage(img, sx, sy, sw, sh, x, y, w, h);
-}
-function rr(ctx, x, y, w, h, r){
-  r = Math.min(r, w / 2, h / 2);
-  ctx.beginPath(); ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
-}
-function circleImg(ctx, img, cx, cy, r, fallbackColor, initials){
-  ctx.save(); ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.closePath(); ctx.clip();
-  if (img) cover(ctx, img, cx - r, cy - r, r * 2, r * 2, .5, .3);
-  else {
-    ctx.fillStyle = fallbackColor; ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
-    ctx.fillStyle = 'rgba(255,255,255,.9)'; ctx.font = `700 ${Math.round(r * .8)}px Manrope, sans-serif`;
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(initials, cx, cy + 2);
-  }
-  ctx.restore();
-}
-function initialsOf(name){
-  return (name || '?').split(/\s+/).filter(Boolean).slice(0, 2).map(s => s[0].toUpperCase()).join('') || '?';
-}
-/* wrap text to a max width, return lines (max n, last gets ellipsis) */
-function wrapLines(ctx, text, maxW, maxLines){
-  const words = (text || '').split(/\s+/).filter(Boolean), lines = [];
-  let cur = '';
-  for (const w of words){
-    const test = cur ? cur + ' ' + w : w;
-    if (ctx.measureText(test).width > maxW && cur){ lines.push(cur); cur = w; } else cur = test;
-  }
-  if (cur) lines.push(cur);
-  if (lines.length > maxLines){
-    lines.length = maxLines;
-    let last = lines[maxLines - 1];
-    while (ctx.measureText(last + '…').width > maxW && last.length > 1) last = last.slice(0, -1);
-    lines[maxLines - 1] = last + '…';
-  }
-  return lines;
-}
-function hexToRgb(h){
-  const m = /^#?([0-9a-f]{6})$/i.exec(h || ''); if (!m) return [14, 90, 74];
-  const n = parseInt(m[1], 16); return [n >> 16 & 255, n >> 8 & 255, n & 255];
-}
-function rgba(h, a){ const [r, g, b] = hexToRgb(h); return `rgba(${r},${g},${b},${a})`; }
-function luminance(h){
-  const [r, g, b] = hexToRgb(h).map(v => { v /= 255; return v <= .03928 ? v / 12.92 : Math.pow((v + .055) / 1.055, 2.4); });
-  return .2126 * r + .7152 * g + .0722 * b;
-}
-function onColor(h){ return luminance(h) > .4 ? '#14201d' : '#ffffff'; }
-/* "Beds · Baths · Area" facts line */
-function facts(d){
-  const p = [];
-  if (d.beds) p.push(d.beds + ' bed');
-  if (d.baths) p.push(d.baths + ' bath');
-  if (d.area) p.push(d.area);
-  return p;
-}
-
 /* ---------- sheet parsing ---------- */
 const ALIASES = {
   address:['address','property','location','street','listing'],
@@ -332,6 +285,7 @@ const ALIASES = {
   baths:['baths','bathrooms','bath','bathroom'],
   area:['area','sqft','sq ft','size','m2','sqm','floor area'],
   status:['status','label','tag','banner'],
+  ber:['ber','ber rating','energy rating','ber_rating'],
   open:['open_house','open house','openhouse','viewing','viewings'],
   agent:['agent','agent name','agent_name'],
   phone:['phone','agent phone','agent_phone','contact','mobile','tel'],
@@ -417,341 +371,19 @@ function sampleArt(v){
   return c.toDataURL('image/jpeg', .88);
 }
 
-/* ---------- shared drawing bits ---------- */
-const AR = 'Archivo, "Arial Black", Arial, sans-serif';
-const MA = 'Manrope, system-ui, "Segoe UI", sans-serif';
-const SE = '"DM Serif Display", Georgia, "Times New Roman", serif';
-
-function setSpacing(ctx, px){ if ('letterSpacing' in ctx) ctx.letterSpacing = px + 'px'; }
-function fit(ctx, text, wt, fam, maxW, px, min){
-  while (px > min){ ctx.font = `${wt} ${px}px ${fam}`; if (ctx.measureText(text).width <= maxW) return px; px -= 2; }
-  ctx.font = `${wt} ${min}px ${fam}`; return min;
-}
-function fillPhoto(ctx, img, x, y, w, h, brand){
-  if (img){ cover(ctx, img, x, y, w, h); return; }
-  const g = ctx.createLinearGradient(x, y, x + w, y + h);
-  g.addColorStop(0, '#7e8f89'); g.addColorStop(1, '#43524d');
-  ctx.fillStyle = g; ctx.fillRect(x, y, w, h);
-  ctx.fillStyle = 'rgba(255,255,255,.75)'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.font = `600 34px ${MA}`; ctx.fillText('Add a photo', x + w / 2, y + h / 2);
-}
-function pill(ctx, text, x, y, h, bg, fg, font, padX, align){
-  ctx.font = font; setSpacing(ctx, 2);
-  const tw = ctx.measureText(text).width, w = tw + padX * 2, px = align === 'right' ? x - w : x;
-  ctx.fillStyle = bg; rr(ctx, px, y, w, h, h / 2); ctx.fill();
-  ctx.fillStyle = fg; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillText(text, px + padX, y + h / 2 + 1);
-  setSpacing(ctx, 0); return w;
-}
-function brandTag(ctx, d, x, cy, color, fam, size){
-  let cx = x;
-  if (S.logoImg){
-    const lh = 60, lw = Math.min(190, S.logoImg.width * lh / S.logoImg.height);
-    ctx.drawImage(S.logoImg, cx, cy - lh / 2, lw, lh); cx += lw + 16;
-  }
-  if (d.brand){
-    ctx.fillStyle = color; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-    setSpacing(ctx, 3); ctx.font = `700 ${size || 26}px ${fam || AR}`;
-    ctx.fillText(d.brand.toUpperCase(), cx, cy + 1); setSpacing(ctx, 0);
-  }
-}
-function brandWidth(ctx, d, fam, size){
-  let w = 0;
-  if (S.logoImg) w += Math.min(190, S.logoImg.width * 60 / S.logoImg.height) + 16;
-  if (d.brand){ setSpacing(ctx, 3); ctx.font = `700 ${size || 26}px ${fam || AR}`; w += ctx.measureText(d.brand.toUpperCase()).width; setSpacing(ctx, 0); }
-  return w;
-}
-function agentStrip(ctx, d, x, cy, color, sub, fam, r){
-  r = r || 46;
-  circleImg(ctx, S.agentImg, x + r, cy, r, d.brandColor, initialsOf(d.agent));
-  ctx.lineWidth = 3; ctx.strokeStyle = d.accentColor; ctx.beginPath(); ctx.arc(x + r, cy, r + 3, 0, 7); ctx.stroke();
-  ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-  ctx.fillStyle = color; ctx.font = `700 ${Math.round(r * .72)}px ${fam || AR}`;
-  ctx.fillText(d.agent || 'Agent name', x + r * 2 + 22, cy - r * .28);
-  ctx.fillStyle = sub || color; ctx.font = `500 ${Math.round(r * .62)}px ${fam || AR}`;
-  ctx.fillText(d.phone || 'Phone number', x + r * 2 + 22, cy + r * .42);
-}
-function darken(ctx, y0, y1, a0, a1, rgb){
-  const g = ctx.createLinearGradient(0, y0, 0, y1);
-  g.addColorStop(0, `rgba(${rgb},${a0})`); g.addColorStop(1, `rgba(${rgb},${a1})`);
-  ctx.fillStyle = g; ctx.fillRect(0, Math.min(y0, y1), W, Math.abs(y1 - y0));
-}
-function counter(ctx, i, total, x, y, color, fam, align){
-  ctx.fillStyle = color; ctx.font = `700 28px ${fam}`; ctx.textAlign = align || 'right'; ctx.textBaseline = 'middle';
-  setSpacing(ctx, 2); ctx.fillText(`${i} / ${total}`, x, y); setSpacing(ctx, 0);
-}
-
-/* ---------- template 1: Full bleed ---------- */
-const T1 = {
-  name: 'Full bleed',
-  cover(ctx, d, img, i, n){
-    fillPhoto(ctx, img, 0, 0, W, H);
-    darken(ctx, 0, 240, .55, 0, '8,14,13'); darken(ctx, 560, H, 0, .93, '8,14,13');
-    brandTag(ctx, d, 60, 82, '#fff', AR, 26);
-    pill(ctx, (d.status || 'Just Listed').toUpperCase(), W - 60, 52, 58, d.accentColor, onColor(d.accentColor), `800 24px ${AR}`, 26, 'right');
-    ctx.fillStyle = '#fff'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
-    fit(ctx, d.price || '€000,000', 900, AR, W - 120, 118, 60); ctx.fillText(d.price || '€000,000', 60, 860);
-    ctx.font = `500 42px ${AR}`; ctx.fillStyle = 'rgba(255,255,255,.95)';
-    wrapLines(ctx, d.address || 'Property address', W - 120, 2).forEach((l, k) => ctx.fillText(l, 60, 930 + k * 54));
-    const f = facts(d);
-    if (f.length){ ctx.font = `700 28px ${AR}`; ctx.fillStyle = d.accentColor; setSpacing(ctx, 2); ctx.fillText(f.join('   ·   ').toUpperCase(), 60, 1068); setSpacing(ctx, 0); }
-    ctx.fillStyle = 'rgba(255,255,255,.25)'; ctx.fillRect(60, 1118, W - 120, 2);
-    agentStrip(ctx, d, 60, 1214, '#fff', 'rgba(255,255,255,.85)', AR, 46);
-    if (n > 1){ ctx.fillStyle = '#fff'; ctx.font = `700 26px ${AR}`; ctx.textAlign = 'right'; setSpacing(ctx, 3); ctx.fillText('SWIPE  →', W - 60, 1214); setSpacing(ctx, 0); }
-  },
-  photo(ctx, d, img, i, n){
-    fillPhoto(ctx, img, 0, 0, W, H);
-    darken(ctx, 0, 200, .5, 0, '8,14,13'); darken(ctx, 1100, H, 0, .85, '8,14,13');
-    brandTag(ctx, d, 60, 82, '#fff', AR, 26);
-    ctx.fillStyle = '#fff'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-    ctx.font = `600 32px ${AR}`; ctx.fillText(wrapLines(ctx, d.address || '', W - 300, 1)[0] || '', 60, 1270);
-    counter(ctx, i, n, W - 60, 1270, '#fff', AR);
-  },
-  contact(ctx, d, img){ contactSlide(ctx, d, img, { fam: AR, align: 'left' }); },
-  neighbourhood(ctx, d, img, i, n){ neighbourhoodSlide(ctx, d, { fam: AR }, i, n); }
-};
-
-/* ---------- template 2: Split card ---------- */
-const T2 = {
-  name: 'Split card',
-  cover(ctx, d, img, i, n){
-    const split = 790, ink = onColor(d.brandColor);
-    fillPhoto(ctx, img, 0, 0, W, split);
-    ctx.fillStyle = d.brandColor; ctx.fillRect(0, split, W, H - split);
-    const bw = brandWidth(ctx, d, MA, 24) + 44;
-    ctx.fillStyle = '#fff'; rr(ctx, 40, 40, bw, 80, 40); ctx.fill();
-    brandTag(ctx, d, 62, 80, '#16201d', MA, 24);
-    pill(ctx, (d.status || 'Just Listed'), 60, split - 34, 68, d.accentColor, onColor(d.accentColor), `800 28px ${MA}`, 30, 'left');
-    ctx.fillStyle = ink; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
-    fit(ctx, d.price || '€000,000', 800, MA, W - 120, 92, 56); ctx.fillText(d.price || '€000,000', 60, split + 150);
-    ctx.font = `600 38px ${MA}`; ctx.fillStyle = ink;
-    wrapLines(ctx, d.address || 'Property address', W - 120, 2).forEach((l, k) => ctx.fillText(l, 60, split + 218 + k * 50));
-    let fx = 60;
-    facts(d).forEach(t => { const w = pill(ctx, t, fx, split + 300, 52, rgba(ink === '#ffffff' ? '#ffffff' : '#000000', .16), ink, `700 24px ${MA}`, 22, 'left'); fx += w + 12; });
-    agentStrip(ctx, d, 60, H - 110, ink, ink, MA, 44);
-    if (n > 1){ ctx.fillStyle = ink; ctx.font = `800 26px ${MA}`; ctx.textAlign = 'right'; ctx.textBaseline = 'middle'; ctx.fillText('Swipe →', W - 60, H - 110); }
-  },
-  photo(ctx, d, img, i, n){
-    const bar = 150, ink = onColor(d.brandColor);
-    fillPhoto(ctx, img, 0, 0, W, H - bar);
-    ctx.fillStyle = d.brandColor; ctx.fillRect(0, H - bar, W, bar);
-    ctx.fillStyle = d.accentColor; ctx.fillRect(0, H - bar, W, 8);
-    brandTag(ctx, d, 60, H - bar / 2 + 4, ink, MA, 24);
-    counter(ctx, i, n, W - 60, H - bar / 2 + 4, ink, MA);
-    ctx.fillStyle = ink; ctx.font = `600 24px ${MA}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    const a = wrapLines(ctx, d.address || '', 380, 1)[0] || ''; ctx.globalAlpha = .9; ctx.fillText(a, W / 2 + 40, H - bar / 2 + 4); ctx.globalAlpha = 1;
-  },
-  contact(ctx, d, img){ contactSlide(ctx, d, img, { fam: MA, align: 'center' }); },
-  neighbourhood(ctx, d, img, i, n){ neighbourhoodSlide(ctx, d, { fam: MA }, i, n); }
-};
-
-/* ---------- template 3: Open house ---------- */
-const T3 = {
-  name: 'Open house',
-  cover(ctx, d, img, i, n){
-    const ink = '#15201d';
-    fillPhoto(ctx, img, 0, 0, W, H);
-    darken(ctx, 0, 220, .5, 0, '8,14,13'); darken(ctx, 0, H, .12, .12, '8,14,13');
-    brandTag(ctx, d, 60, 82, '#fff', AR, 26);
-    const label = (d.open ? 'Open house' : (d.status || 'Just Listed')).toUpperCase();
-    ctx.save(); ctx.translate(W / 2, 400); ctx.rotate(-0.09);
-    ctx.fillStyle = d.brandColor; ctx.fillRect(-W, -108, W * 2, 216);
-    ctx.fillStyle = d.accentColor; ctx.fillRect(-W, -90, W * 2, 180);
-    ctx.fillStyle = onColor(d.accentColor); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    setSpacing(ctx, 4); fit(ctx, label, 900, AR, W - 200, 124, 56); ctx.fillText(label, 0, 6); setSpacing(ctx, 0);
-    ctx.restore();
-    if (d.open){
-      ctx.font = `800 36px ${AR}`; const tw = ctx.measureText(d.open).width + 64;
-      ctx.fillStyle = '#fff'; rr(ctx, (W - tw) / 2, 560, tw, 76, 38); ctx.fill();
-      ctx.fillStyle = ink; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(d.open, W / 2, 600);
-    }
-    ctx.fillStyle = '#fff'; rr(ctx, 40, 940, W - 80, 370, 30); ctx.fill();
-    ctx.fillStyle = ink; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
-    ctx.font = `800 44px ${AR}`;
-    wrapLines(ctx, d.address || 'Property address', W - 160, 2).forEach((l, k) => ctx.fillText(l, 80, 1010 + k * 54));
-    ctx.fillStyle = d.brandColor; fit(ctx, d.price || '€000,000', 900, AR, 520, 74, 44); ctx.fillText(d.price || '€000,000', 80, 1150);
-    const f = facts(d);
-    if (f.length){ ctx.fillStyle = '#4f5d58'; ctx.font = `700 24px ${AR}`; ctx.textAlign = 'right'; setSpacing(ctx, 1); ctx.fillText(f.join('  ·  ').toUpperCase(), W - 80, 1146); setSpacing(ctx, 0); }
-    ctx.fillStyle = '#dde3df'; ctx.fillRect(80, 1182, W - 160, 2);
-    agentStrip(ctx, d, 80, 1250, ink, '#4f5d58', AR, 38);
-  },
-  photo(ctx, d, img, i, n){
-    fillPhoto(ctx, img, 0, 0, W, H);
-    darken(ctx, 0, 200, .5, 0, '8,14,13'); darken(ctx, 1150, H, 0, .7, '8,14,13');
-    brandTag(ctx, d, 60, 82, '#fff', AR, 26);
-    const label = (d.open ? 'Open house' : (d.status || 'Just Listed')).toUpperCase();
-    pill(ctx, label, 60, 1230, 64, d.accentColor, onColor(d.accentColor), `900 26px ${AR}`, 28, 'left');
-    counter(ctx, i, n, W - 60, 1262, '#fff', AR);
-  },
-  contact(ctx, d, img){ contactSlide(ctx, d, img, { fam: AR, align: 'center' }); },
-  neighbourhood(ctx, d, img, i, n){ neighbourhoodSlide(ctx, d, { fam: AR }, i, n); }
-};
-
-/* ---------- template 4: Editorial frame ---------- */
-const STONE = '#ebe8e1', STONE_INK = '#1c2321';
-const T4 = {
-  name: 'Editorial',
-  cover(ctx, d, img, i, n){
-    ctx.fillStyle = STONE; ctx.fillRect(0, 0, W, H);
-    fillPhoto(ctx, img, 60, 60, W - 120, 780);
-    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
-    ctx.fillStyle = d.brandColor; ctx.font = `800 22px ${MA}`; setSpacing(ctx, 5);
-    ctx.fillText((d.status || 'Just Listed').toUpperCase(), 60, 902); setSpacing(ctx, 0);
-    if (n > 1){ ctx.textAlign = 'right'; ctx.fillStyle = '#6a746f'; setSpacing(ctx, 4); ctx.fillText('SWIPE →', W - 60, 902); setSpacing(ctx, 0); ctx.textAlign = 'left'; }
-    ctx.fillStyle = STONE_INK; ctx.font = `400 66px ${SE}`;
-    const lines = wrapLines(ctx, d.address || 'Property address', W - 120, 2);
-    lines.forEach((l, k) => ctx.fillText(l, 60, 982 + k * 74));
-    const py = 982 + (lines.length - 1) * 74 + 86;
-    ctx.fillStyle = d.brandColor; ctx.font = `italic 400 56px ${SE}`; ctx.fillText(d.price || '€000,000', 60, py);
-    const f = facts(d);
-    if (f.length){ ctx.fillStyle = '#4c5853'; ctx.font = `700 22px ${MA}`; ctx.textAlign = 'right'; setSpacing(ctx, 2); ctx.fillText(f.join('  ·  ').toUpperCase(), W - 60, py - 6); setSpacing(ctx, 0); }
-    ctx.fillStyle = '#c9c5bb'; ctx.fillRect(60, 1196, W - 120, 2);
-    brandTag(ctx, d, 60, 1262, STONE_INK, MA, 22);
-    circleImg(ctx, S.agentImg, W - 96, 1262, 38, d.brandColor, initialsOf(d.agent));
-    ctx.textAlign = 'right'; ctx.textBaseline = 'middle'; ctx.fillStyle = STONE_INK; ctx.font = `700 26px ${MA}`;
-    ctx.fillText(d.agent || 'Agent name', W - 150, 1248); ctx.fillStyle = '#4c5853'; ctx.font = `500 24px ${MA}`;
-    ctx.fillText(d.phone || 'Phone number', W - 150, 1282);
-  },
-  photo(ctx, d, img, i, n){
-    ctx.fillStyle = STONE; ctx.fillRect(0, 0, W, H);
-    fillPhoto(ctx, img, 60, 60, W - 120, 1090);
-    ctx.fillStyle = STONE_INK; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.font = `400 36px ${SE}`;
-    ctx.fillText(wrapLines(ctx, d.address || '', W - 340, 1)[0] || '', 60, 1214);
-    counter(ctx, i, n, W - 60, 1214, '#4c5853', MA);
-    ctx.fillStyle = '#c9c5bb'; ctx.fillRect(60, 1256, W - 120, 2);
-    brandTag(ctx, d, 60, 1300, STONE_INK, MA, 20);
-  },
-  contact(ctx, d, img){ contactSlide(ctx, d, img, { fam: SE, align: 'center', serif: true }); },
-  neighbourhood(ctx, d, img, i, n){ neighbourhoodSlide(ctx, d, { fam: SE, serif: true }, i, n); }
-};
-
-/* ---------- template 5: Side band ---------- */
-const T5 = {
-  name: 'Side band',
-  band(ctx, d, small){
-    const bw = 160, ink = onColor(d.brandColor);
-    ctx.fillStyle = d.brandColor; ctx.fillRect(0, 0, bw, H);
-    ctx.fillStyle = d.accentColor; ctx.fillRect(bw - 8, 0, 8, H);
-    if (S.logoImg){
-      const s = 92, sc = Math.min(s / S.logoImg.width, s / S.logoImg.height);
-      ctx.drawImage(S.logoImg, (bw - 8 - S.logoImg.width * sc) / 2, 60, S.logoImg.width * sc, S.logoImg.height * sc);
-    } else {
-      ctx.fillStyle = d.accentColor; ctx.beginPath(); ctx.arc((bw - 8) / 2, 106, 46, 0, 7); ctx.fill();
-      ctx.fillStyle = onColor(d.accentColor); ctx.font = `900 40px ${AR}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText(initialsOf(d.brand), (bw - 8) / 2, 109);
-    }
-    ctx.save(); ctx.translate(bw / 2 - 4, H - 70); ctx.rotate(-Math.PI / 2);
-    ctx.fillStyle = ink; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-    fit(ctx, d.address || 'Property address', 800, AR, H - 340, small ? 40 : 52, 28);
-    ctx.fillText(d.address || 'Property address', 0, 0); ctx.restore();
-  },
-  cover(ctx, d, img, i, n){
-    fillPhoto(ctx, img, 160, 0, W - 160, H);
-    darken(ctx, 0, 230, .55, 0, '8,14,13'); darken(ctx, 700, H, 0, .9, '8,14,13');
-    T5.band(ctx, d, false);
-    ctx.textBaseline = 'middle';
-    brandTag(ctx, d, 200, 82, '#fff', AR, 24);
-    pill(ctx, (d.status || 'Just Listed').toUpperCase(), 200, 130, 54, '#fff', '#15201d', `800 22px ${AR}`, 24, 'left');
-    const bx = W - 168, by = 800, r = 138;
-    ctx.fillStyle = d.accentColor; ctx.beginPath(); ctx.arc(bx, by, r, 0, 7); ctx.fill();
-    ctx.lineWidth = 6; ctx.strokeStyle = '#fff'; ctx.beginPath(); ctx.arc(bx, by, r - 14, 0, 7); ctx.stroke();
-    ctx.fillStyle = onColor(d.accentColor); ctx.textAlign = 'center';
-    ctx.font = `700 22px ${AR}`; setSpacing(ctx, 3); ctx.fillText('GUIDE PRICE', bx, by - 56); setSpacing(ctx, 0);
-    fit(ctx, d.price || '€000,000', 900, AR, 190, 52, 28); ctx.fillText(d.price || '€000,000', bx, by + 6);
-    const f = facts(d);
-    if (f.length){ ctx.font = `700 22px ${AR}`; ctx.fillText(f.slice(0, 2).join(' · '), bx, by + 58); }
-    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.fillStyle = '#fff'; ctx.font = `700 42px ${AR}`;
-    wrapLines(ctx, d.address || '', 560, 2).forEach((l, k) => ctx.fillText(l, 200, 1000 + k * 52));
-    ctx.fillStyle = '#fff'; rr(ctx, 200, 1150, W - 240, 150, 24); ctx.fill();
-    agentStrip(ctx, d, 226, 1225, '#15201d', '#4f5d58', AR, 44);
-    if (n > 1){ ctx.fillStyle = d.brandColor; ctx.font = `800 24px ${AR}`; ctx.textAlign = 'right'; ctx.textBaseline = 'middle'; ctx.fillText('SWIPE →', W - 56, 1225); }
-  },
-  photo(ctx, d, img, i, n){
-    fillPhoto(ctx, img, 160, 0, W - 160, H);
-    darken(ctx, 0, 200, .5, 0, '8,14,13'); darken(ctx, 1160, H, 0, .8, '8,14,13');
-    T5.band(ctx, d, true);
-    brandTag(ctx, d, 200, 82, '#fff', AR, 24);
-    counter(ctx, i, n, W - 56, 1280, '#fff', AR);
-  },
-  contact(ctx, d, img){ contactSlide(ctx, d, img, { fam: AR, align: 'center' }); },
-  neighbourhood(ctx, d, img, i, n){ neighbourhoodSlide(ctx, d, { fam: AR }, i, n); }
-};
-
-/* ---------- contact slide (last in every carousel) ---------- */
-function contactSlide(ctx, d, img, o){
-  const ink = onColor(d.brandColor), left = o.align === 'left', cx = left ? 60 + 170 : W / 2;
-  const tx = left ? 60 : W / 2;
-  if (img) cover(ctx, img, 0, 0, W, H);
-  ctx.fillStyle = rgba(d.brandColor, img ? .9 : 1); ctx.fillRect(0, 0, W, H);
-  ctx.textBaseline = 'alphabetic';
-  circleImg(ctx, S.agentImg, cx, 400, 170, rgba('#000000', .25), initialsOf(d.agent));
-  ctx.lineWidth = 8; ctx.strokeStyle = d.accentColor; ctx.beginPath(); ctx.arc(cx, 400, 182, 0, 7); ctx.stroke();
-  ctx.textAlign = left ? 'left' : 'center'; ctx.fillStyle = d.accentColor;
-  ctx.font = `800 26px ${o.serif ? MA : o.fam}`; setSpacing(ctx, 6); ctx.fillText('BOOK A VIEWING', tx, left ? 690 : 678); setSpacing(ctx, 0);
-  ctx.fillStyle = ink; fit(ctx, d.agent || 'Agent name', o.serif ? 400 : 800, o.fam, W - 120, 92, 52); ctx.fillText(d.agent || 'Agent name', tx, 780);
-  ctx.fillStyle = d.accentColor; fit(ctx, d.phone || 'Phone number', o.serif ? 400 : 800, o.fam, W - 120, 74, 40); ctx.fillText(d.phone || 'Phone number', tx, 874);
-  ctx.fillStyle = rgba(ink, .3); ctx.fillRect(left ? 60 : W / 2 - 80, 930, 160, 4);
-  ctx.fillStyle = ink; ctx.font = `500 36px ${o.serif ? MA : o.fam}`;
-  wrapLines(ctx, d.address || 'Property address', W - 160, 2).forEach((l, k) => ctx.fillText(l, tx, 1000 + k * 48));
-  if (d.price){ ctx.fillStyle = d.accentColor; ctx.font = `700 40px ${o.serif ? MA : o.fam}`; ctx.fillText(d.price, tx, 1124); }
-  const bw = brandWidth(ctx, d, o.serif ? MA : o.fam, 28), bx = left ? 60 : (W - bw) / 2;
-  brandTag(ctx, d, bx, 1262, ink, o.serif ? MA : o.fam, 28);
-}
-
-/* ---------- neighbourhood slide (second to last; only when the listing has a neighbourhood profile) ----------
-   d.neighbourhood = { walking, rows: [{ label, name, dist }] } where name is null when none was found. */
-function neighbourhoodSlide(ctx, d, o, i, n){
-  const nb = d.neighbourhood, ink = '#16201d', muted = '#56635e', ui = o.serif ? MA : o.fam;
-  ctx.fillStyle = '#f4f1ea'; ctx.fillRect(0, 0, W, H);
-  ctx.fillStyle = d.brandColor; ctx.fillRect(0, 0, W, 14);
-  brandTag(ctx, d, 60, 92, ink, ui, 24);
-  if (n) counter(ctx, i, n, W - 60, 92, muted, ui);
-  ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.fillStyle = ink;
-  fit(ctx, 'The neighbourhood', o.serif ? 400 : 800, o.fam, W - 120, 88, 56); ctx.fillText('The neighbourhood', 60, 252);
-  ctx.fillStyle = d.accentColor; ctx.fillRect(60, 282, 120, 8);
-  ctx.fillStyle = muted; ctx.font = `500 32px ${MA}`;
-  ctx.fillText(wrapLines(ctx, d.address || '', W - 120, 1)[0] || '', 60, 346);
-  const rows = nb.rows, top = 410, rowH = Math.min(150, (1210 - top) / Math.max(1, rows.length));
-  rows.forEach((r, k) => {
-    const y = top + k * rowH;
-    if (r.label){ ctx.fillStyle = muted; ctx.font = `800 22px ${MA}`; setSpacing(ctx, 3); ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.fillText(r.label.toUpperCase(), 60, y + 32); setSpacing(ctx, 0); }
-    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
-    if (!r.name){ ctx.fillStyle = muted; ctx.font = `500 38px ${MA}`; ctx.fillText('None within 2 km', 60, y + 88); }
-    else {
-      ctx.fillStyle = ink; ctx.font = `${o.serif ? 400 : 700} 42px ${o.fam}`;
-      ctx.fillText(wrapLines(ctx, r.name, W - 120 - 270, 1)[0] || '', 60, y + 88);
-      if (r.dist) pill(ctx, r.dist, W - 60, y + 46, 60, d.brandColor, onColor(d.brandColor), `800 24px ${MA}`, 24, 'right');
-    }
-    if (k < rows.length - 1 && rows[k + 1].label){ ctx.fillStyle = '#dcd6ca'; ctx.fillRect(60, y + rowH - 12, W - 120, 2); }
-  });
-  ctx.fillStyle = muted; ctx.font = `500 22px ${MA}`; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
-  ctx.fillText(nb.walking ? 'Walking times along paths and roads.' : 'Straight-line distances.', 60, 1268);
-  ctx.fillText('Map data © OpenStreetMap contributors', 60, 1302);
-}
-
-/* ---------- slide model + rendering ---------- */
-const TEMPLATES = [T1, T2, T3, T4, T5];
-function slideList(){
-  const out = [{ kind: 'cover' }];
-  for (let k = 1; k < S.photos.length; k++) out.push({ kind: 'photo', idx: k });
-  if (S.d.neighbourhood && S.d.neighbourhood.rows.length) out.push({ kind: 'neighbourhood' });
-  out.push({ kind: 'contact' });
-  return out;
-}
-function drawSlide(ctx, slides, si, tplIdx){
-  const T = TEMPLATES[tplIdx === undefined ? S.tpl : tplIdx], d = S.d, s = slides[si], n = slides.length;
-  const imgAt = k => (S.photos[k] && S.photos[k].img) || null;
-  ctx.save(); ctx.clearRect(0, 0, W, H);
-  ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, W, H);
-  if (s.kind === 'cover') T.cover(ctx, d, imgAt(0), 1, n);
-  else if (s.kind === 'photo') T.photo(ctx, d, imgAt(s.idx), si + 1, n);
-  else if (s.kind === 'neighbourhood') T.neighbourhood(ctx, d, imgAt(0), si + 1, n);
-  else T.contact(ctx, d, imgAt(0));
-  ctx.restore();
-}
+/* ---------- slides (studio state → shared renderer) ---------- */
+function studioModel(){ return { d: S.d, photos: S.photos.map(p => p.img), agentImg: S.agentImg, logoImg: S.logoImg }; }
+function slideList(fmt){ return ListingRender.slideList(studioModel(), fmt || FMT); }
+function drawSlide(ctx, slides, si, tplIdx, fmt){ ListingRender.drawSlide(ctx, studioModel(), slides, si, tplIdx === undefined ? S.tpl : tplIdx, fmt || FMT); }
 
 /* ---------- UI wiring ---------- */
+document.querySelectorAll('.fmts button').forEach(b => b.addEventListener('click', () => {
+  FMT = FORMATS[b.dataset.fmt];
+  document.querySelectorAll('.fmts button').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+  S.slide = Math.min(S.slide, slideList().length - 1); renderMain(); renderThumbs();
+}));
 const FIELD_MAP = {
-  fAddress:'address', fPrice:'price', fStatus:'status', fBeds:'beds', fBaths:'baths',
+  fAddress:'address', fPrice:'price', fStatus:'status', fBeds:'beds', fBaths:'baths', fBer:'ber',
   fArea:'area', fOpen:'open', fBrand:'brand', fAgent:'agent', fPhone:'phone'
 };
 let raf = 0, thumbTimer = 0;
@@ -763,15 +395,18 @@ function schedule(){
 function renderMain(){
   const slides = slideList();
   if (S.slide >= slides.length) S.slide = slides.length - 1;
-  const c = $('mainCanvas'); drawSlide(c.getContext('2d'), slides, S.slide);
+  const c = $('mainCanvas');
+  if (c.width !== FMT.w || c.height !== FMT.h){ c.width = FMT.w; c.height = FMT.h; c.style.aspectRatio = `${FMT.w} / ${FMT.h}`; }
+  drawSlide(c.getContext('2d'), slides, S.slide);
   const s = slides[S.slide];
   $('slideLabel').textContent = `Slide ${S.slide + 1} of ${slides.length} · ${s.kind === 'cover' ? 'Cover' : s.kind === 'photo' ? 'Photo ' + (s.idx + 1) : s.kind === 'neighbourhood' ? 'Neighbourhood' : 'Contact'}`;
   $('btnPrev').disabled = S.slide === 0; $('btnNext').disabled = S.slide === slides.length - 1;
 }
-const offscreen = document.createElement('canvas'); offscreen.width = W; offscreen.height = H;
-function thumbOf(slides, si, tpl, tw, th, target){
-  drawSlide(offscreen.getContext('2d'), slides, si, tpl);
-  const t = target || document.createElement('canvas'); t.width = tw; t.height = th;
+const offscreen = document.createElement('canvas');
+function thumbOf(slides, si, tpl, tw, th, target, fmtOverride){
+  const f = fmtOverride || FMT; offscreen.width = f.w; offscreen.height = f.h;
+  drawSlide(offscreen.getContext('2d'), slides, si, tpl, f);
+  const t = target || document.createElement('canvas'); t.width = tw; t.height = th; t.style.aspectRatio = `${f.w} / ${f.h}`;
   const x = t.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(offscreen, 0, 0, tw, th); return t;
 }
 function renderThumbs(){
@@ -780,11 +415,11 @@ function renderThumbs(){
   slides.forEach((s, i) => {
     const b = document.createElement('button'); b.type = 'button'; b.setAttribute('aria-label', 'Go to slide ' + (i + 1));
     if (i === S.slide) b.setAttribute('aria-current', 'true');
-    b.appendChild(thumbOf(slides, i, undefined, 144, 180));
+    b.appendChild(thumbOf(slides, i, undefined, 144, Math.round(144 * FMT.h / FMT.w)));
     b.onclick = PREVIEW ? () => { window.top.location.href = `/studio?listing=${LISTING_ID}&slide=${i}`; } : () => { S.slide = i; renderMain(); markStrip(); };
     strip.appendChild(b);
   });
-  document.querySelectorAll('.tpl').forEach((b, i) => { thumbOf([{ kind: 'cover' }, { kind: 'contact' }], 0, i, 160, 200, b.querySelector('canvas')); });
+  document.querySelectorAll('.tpl').forEach((b, i) => { thumbOf([{ kind: 'cover' }, { kind: 'contact' }], 0, i, 160, 200, b.querySelector('canvas'), FORMATS.instagram); });
 }
 function markStrip(){
   [...$('strip').children].forEach((b, i) => { if (i === S.slide) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current'); });
@@ -813,7 +448,7 @@ $('accentColor').addEventListener('input', e => { S.d.accentColor = e.target.val
 function applyRow(i){
   const r = S.rows[i]; if (!r) return;
   S.d.features = []; // sheet rows have no key features column
-  for (const k of ['address','price','beds','baths','area','status','open','agent','phone','brand']){
+  for (const k of ['address','price','beds','baths','area','status','open','agent','phone','brand','ber']){
     if (r[k] !== undefined && (r[k] !== '' || k === 'open' || k === 'status')) S.d[k] = r[k];
   }
   if (!S.d.status) S.d.status = 'Just Listed';
@@ -899,13 +534,13 @@ async function saveFile(filename, data){
   catch (err){ if (err && err.code === 'declined') return; toast('Could not save: ' + ((err && err.message) || 'unknown error')); }
 }
 $('btnSlide').onclick = async () => {
-  const slides = slideList(); const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const slides = slideList(); const c = document.createElement('canvas'); c.width = FMT.w; c.height = FMT.h;
   drawSlide(c.getContext('2d'), slides, S.slide);
   await saveFile(`${slug()}-${String(S.slide + 1).padStart(2, '0')}.png`, await canvasBlob(c));
 };
 $('btnZip').onclick = async () => {
   if (typeof JSZip === 'undefined'){ toast('ZIP library did not load'); return; }
-  const slides = slideList(), zip = new JSZip(), c = document.createElement('canvas'); c.width = W; c.height = H;
+  const slides = slideList(), zip = new JSZip(), c = document.createElement('canvas'); c.width = FMT.w; c.height = FMT.h;
   $('btnZip').disabled = true;
   try {
     for (let i = 0; i < slides.length; i++){
@@ -913,7 +548,7 @@ $('btnZip').onclick = async () => {
       zip.file(`${slug()}-${String(i + 1).padStart(2, '0')}.png`, await canvasBlob(c));
     }
     const blob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
-    await saveFile(`${slug()}-instagram-carousel.zip`, blob);
+    await saveFile(`${slug()}-${FMT.id}-carousel.zip`, blob);
   } catch (err){ toast('Could not build the ZIP'); }
   $('btnZip').disabled = false;
 };
@@ -953,7 +588,7 @@ async function fetchListing(id){
   return {
     l,
     d: { address: l.address || '', price: l.price === null ? '' : eur.format(l.price), beds: num(l.bedrooms), baths: num(l.bathrooms),
-         area: l.area_sqm === null ? '' : num(l.area_sqm) + ' m²', features: l.features || [], status: 'Just Listed', open: '',
+         area: l.area_sqm === null ? '' : num(l.area_sqm) + ' m²', features: l.features || [], status: 'Just Listed', open: '', ber: l.ber || '',
          agent: me && me.user ? me.user.name : '', phone: me && me.user ? me.user.phone || '' : '', brand: me && me.user ? me.user.company || '' : '',
          neighbourhood: neighbourhoodRows(nb && nb.data) },
     agentPhoto: me && me.user && me.user.has_avatar ? '/api/me/avatar' : null,
@@ -1106,7 +741,7 @@ function snapCanvases(snap){
   S.d = snap.d; S.tpl = snap.tpl; S.photos = snap.photos; S.agentImg = snap.agentImg; S.logoImg = snap.logoImg;
   try {
     const slides = slideList();
-    return slides.map((s, i) => { const c = document.createElement('canvas'); c.width = W; c.height = H; drawSlide(c.getContext('2d'), slides, i); return c; });
+    return slides.map((s, i) => { const c = document.createElement('canvas'); c.width = FMT.w; c.height = FMT.h; drawSlide(c.getContext('2d'), slides, i); return c; });
   } finally { Object.assign(S, keep); }
 }
 const slugOf = a => (a || 'listing').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'listing';
@@ -1190,7 +825,7 @@ $('schedAdd').onclick = async () => {
 $('csvBtn').onclick = () => {
   const rows = [['post_at', 'account', 'status', 'address', 'caption', 'image_files']];
   Q.slice().sort((a, b) => a.when - b.when).forEach(it => {
-    const base = slugOf(it.snap.d.address), n = 1 + Math.max(0, it.snap.photos.length - 1) + (it.snap.d.neighbourhood ? 1 : 0) + 1;
+    const base = slugOf(it.snap.d.address), n = ListingRender.slideList({ d: it.snap.d, photos: it.snap.photos.map(p => p.img) }, FMT).length;
     const files = Array.from({ length: n }, (_, i) => `${base}-${p2(i + 1)}.png`).join(' | ');
     rows.push([`${it.when.getFullYear()}-${p2(it.when.getMonth() + 1)}-${p2(it.when.getDate())} ${p2(it.when.getHours())}:${p2(it.when.getMinutes())}`, it.handle, it.status, it.snap.d.address, it.caption, files]);
   });

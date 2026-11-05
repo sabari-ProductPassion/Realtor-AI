@@ -1,15 +1,16 @@
 # Listing Studio
 
-Single-file web app that builds Instagram carousel posts (1080x1350, 4:5) for property listings.
+Web app that builds social carousel posts for property listings: Instagram (1080x1350, 4:5), Facebook (1080x1080, 1:1) and TikTok (1080x1920, 9:16).
 Open `index.html` in a browser; no build step. Dependencies: JSZip (CDN) and Google Fonts (Archivo, Manrope, DM Serif Display, Figtree).
 
-## Structure of index.html (inline <script>, in order)
-- State `S`, helpers (cover-crop, rounded rects, text wrapping, colour maths)
-- Sheet import: `parseSheet` (paste/CSV, header aliases in `ALIASES`)
-- `sampleArt(v)`: drawn placeholder photos (no external images)
-- Templates `T1..T5` (`TEMPLATES` array): each is `{name, cover, photo, contact, neighbourhood}` drawing on a 2D canvas. `contactSlide` is the shared last slide; `neighbourhoodSlide` the shared second-to-last one (drawn only when `S.d.neighbourhood` is set).
-- `slideList()` / `drawSlide()`: cover + one slide per extra photo + neighbourhood (if any) + contact
-- UI wiring, export (PNG / ZIP through `saveFile`), brand kits (localStorage `ls.kits`), caption builder, schedule queue (in memory)
+## Files
+- `formats.js`: format profiles (size, safe area, slide limits, BER on photo slides). Config, not template code. Platform numbers still need checking against each platform's docs.
+- `render-core.js`: all drawing, shared with the server renderer (no DOM; works in the browser as `ListingRender` and in Node via `require`).
+  - Helpers (cover-crop, rounded rects, `wrapLines`/`fit`/`fitText`, colour maths), `drawBer` (stand-in BER badge, one place to swap in SEAI's official motif).
+  - Templates `T1..T5` (`TEMPLATES`): each `{name, cover, photo, contact, neighbourhood}`, laid out against a **frame** from `makeFrame(format)`: safe edges `L/R/T/B`, `yt(k)`/`yb(k)` offsets from the safe top/bottom, `px(n)` type scale. On Instagram the frame equals the original 1080x1350 coordinates. Never use fixed canvas sizes or edge offsets in templates.
+  - `slideList(model, format)` (cover + extra photos + neighbourhood + contact, within the format's slide limit) and `drawSlide(ctx, model, slides, i, template, format)`. `model = { d, photos, agentImg, logoImg }`.
+  - `server/test/render-formats.test.js` draws every template x slide x format on a recording canvas and fails if any text, logo, agent photo or white card leaves the safe area. Run it after layout changes.
+- `index.html`: the studio UI. State `S`, sheet import (`parseSheet`, `ALIASES`), `sampleArt(v)`, a format picker (`FMT`), wrappers `slideList()`/`drawSlide()` that pass the studio state to `render-core.js`, export (PNG / ZIP through `saveFile`), brand kits (localStorage `ls.kits`), caption builder, schedule queue (in memory).
 
 ## Backend integration (only when served by `server/`, i.e. over http/https)
 - An account bar (`#acct`) appears from `GET /api/me`.
@@ -20,7 +21,7 @@ Open `index.html` in a browser; no build step. Dependencies: JSZip (CDN) and Goo
 - When the file is opened directly, none of this runs.
 
 ## Conventions
-- To add a template: create an object like `T1`, push it to `TEMPLATES`; the picker and thumbnails build themselves.
+- To add a template: create an object like `T1` in `render-core.js` (laid out against the frame `F`), push it to `TEMPLATES`; the picker and thumbnails build themselves. Add nothing that depends on time or randomness: the server renderer must be deterministic.
 - All drawing is canvas, so exports match the preview exactly. Keep text fitting via `fit()` / `wrapLines()`.
 - Colours come from `S.d.brandColor` / `S.d.accentColor`; use `onColor()` for text on them.
 
@@ -28,4 +29,4 @@ Open `index.html` in a browser; no build step. Dependencies: JSZip (CDN) and Goo
 - Starter brand kits are generic palettes. Real agency kits (Sherry FitzGerald, Hooke & MacDonald, DNG) need their official hex codes, fonts and logo files from the owner.
 - Google Sheets: paste/CSV only. Outside the Claude sandbox, fetching a sheet published to the web as CSV is probably possible; add a URL field.
 - No Instagram login or publishing. The queue is in memory and exports a ZIP pack + CSV. Real publishing needs a small backend using Meta's Instagram Graph API (business account, public image URLs); decide that deliberately.
-- Ideas: story size (1080x1920), "Sold / Price reduced" variants, BER badge. With the backend, scheduled posts persist (Calendar), but the queue's download packs only exist in the open page.
+- Ideas: "Sold / Price reduced" variants. With the backend, scheduled posts persist (Calendar), but the queue's download packs only exist in the open page.
