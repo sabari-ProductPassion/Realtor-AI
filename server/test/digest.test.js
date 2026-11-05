@@ -55,8 +55,11 @@ test('facts and tasks are exact; AI summary is attached and cleaned', async () =
   assert.equal(j.facts.enquiries.new, 1);
   assert.equal(j.facts.enquiries.last_24h, 1);
   assert.deepEqual(j.facts.listing_gaps.map(g => g.missing), [['photos'], ['photos', 'guide price', 'BER rating', 'seller contact']]);
-  assert.deepEqual(j.tasks.map(t => t.when), ['overdue', 'today', 'today', 'tomorrow', 'soon', 'soon']);
+  // two new listings drafted "Just Listed" social posts awaiting approval
+  assert.deepEqual(j.facts.social_posts.awaiting_approval.map(g => g.status), ['Just Listed', 'Just Listed']);
+  assert.deepEqual(j.tasks.map(t => t.when), ['overdue', 'today', 'today', 'today', 'today', 'tomorrow', 'soon', 'soon']);
   assert.match(j.tasks[0].text, /was due/);
+  assert.match(j.tasks[3].text, /^Review and approve the Just Listed posts for P-0001/);
   assert.equal(j.ai.configured, true);
   assert.equal(j.ai.summary.headline, 'Busy day, Aoife');
   assert.deepEqual(j.ai.summary.priorities.map(p => p.listing_id), [1, null], 'unknown listing ids are dropped');
@@ -79,14 +82,14 @@ test('ai:false returns facts without calling the AI', async () => {
   const j = await (await digest({ ai: false })).json();
   assert.equal(calls.length, before);
   assert.equal(j.ai.summary, undefined);
-  assert.equal(j.tasks.length, 6);
+  assert.equal(j.tasks.length, 8);
 });
 
 test('AI failures still return the exact facts with a message', async () => {
   aiImpl = async () => { throw Object.assign(new Error('The AI declined to write this summary.'), { code: 'refusal' }); };
   const j = await (await digest({ refresh: true })).json();
   assert.equal(j.ai.error, 'The AI declined to write this summary.');
-  assert.equal(j.tasks.length, 6);
+  assert.equal(j.tasks.length, 8);
 });
 
 test('AI calls are rate limited per agent', async () => {

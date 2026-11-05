@@ -372,7 +372,7 @@ function sampleArt(v){
 }
 
 /* ---------- slides (studio state → shared renderer) ---------- */
-function studioModel(){ return { d: S.d, photos: S.photos.map(p => p.img), agentImg: S.agentImg, logoImg: S.logoImg }; }
+function studioModel(){ return { d: S.d, photos: S.photos.map(p => p.img), aiPhotos: S.photos.map(p => !!p.ai), agentImg: S.agentImg, logoImg: S.logoImg }; }
 function slideList(fmt){ return ListingRender.slideList(studioModel(), fmt || FMT); }
 function drawSlide(ctx, slides, si, tplIdx, fmt){ ListingRender.drawSlide(ctx, studioModel(), slides, si, tplIdx === undefined ? S.tpl : tplIdx, fmt || FMT); }
 
@@ -495,7 +495,7 @@ function renderPhotoList(){
 async function addPhotoSources(items){
   for (const it of items){
     if (S.photos.length >= MAX_PHOTOS){ toast(`Maximum ${MAX_PHOTOS} photos`); break; }
-    try { S.photos.push(Object.assign({ id: S.nextId++ }, it.file ? await fileToImg(it.file) : { img: await loadImg(it.src), url: it.src })); }
+    try { S.photos.push(Object.assign({ id: S.nextId++ }, it.file ? await fileToImg(it.file) : { img: await loadImg(it.src), url: it.src }, { ai: !!it.ai })); }
     catch (err){ toast('Could not read one of the images'); }
   }
   renderPhotoList(); schedule();
@@ -570,7 +570,7 @@ async function fetchListing(id){
   return {
     l, d,
     agentPhoto: me && me.user && me.user.has_avatar ? '/api/me/avatar' : null,
-    photos: l.images.slice(0, MAX_PHOTOS).map(iid => ({ src: `/api/listings/${l.id}/images/${iid}` }))
+    photos: l.images.slice(0, MAX_PHOTOS).map(iid => ({ src: `/api/listings/${l.id}/images/${iid}`, ai: (l.ai_images || []).includes(iid) }))
   };
 }
 

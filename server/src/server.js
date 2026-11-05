@@ -15,6 +15,8 @@ const app = createApp({
   anthropicKey: process.env.ANTHROPIC_API_KEY,
   publicBaseUrl: process.env.PUBLIC_BASE_URL,
   mediaDir: process.env.MEDIA_DIR,
+  outboxDir: process.env.OUTBOX_DIR,
+  berAssetsOfficial: process.env.BER_ASSETS_OFFICIAL === '1',
   neighbourhood: neighbourhoodFromEnv()
 });
 

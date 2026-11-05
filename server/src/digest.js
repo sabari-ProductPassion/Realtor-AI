@@ -59,6 +59,18 @@ function buildFacts(db, user, { bounds: [t0, t1, t2], tz }, now = Date.now()) {
     return missing.length ? { ...ref(l.id, l.property_id, l.address), missing } : null;
   }).filter(Boolean);
 
+  // Social posts (post groups): drafts waiting for approval, and platform posts that need the agent.
+  const awaiting = [], attention = [];
+  if (db.raw) {
+    for (const g of db.raw.prepare(`SELECT id, listing_id, listing_status FROM post_groups WHERE user_id = ? AND state = 'awaiting_approval' ORDER BY id`).all(user.id)) {
+      const l = byId.get(g.listing_id); if (l) awaiting.push({ status: g.listing_status || '', ...ref(l.id, l.property_id, l.address) });
+    }
+    for (const j of db.raw.prepare(`SELECT j.platform, j.status, g.listing_id FROM post_jobs j JOIN post_groups g ON g.id = j.group_id
+        WHERE j.user_id = ? AND g.state != 'cancelled' AND j.status IN ('failed', 'needs_check') ORDER BY j.id`).all(user.id)) {
+      const l = byId.get(j.listing_id); if (l) attention.push({ platform: j.platform, problem: j.status, ...ref(l.id, l.property_id, l.address) });
+    }
+  }
+
   const facts = {
     agent_first_name: firstName(user.name),
     today: { label: dayLabel(t0), posts: postsIn(t0, t1) },
@@ -74,6 +86,7 @@ function buildFacts(db, user, { bounds: [t0, t1, t2], tz }, now = Date.now()) {
       email_problems: emailProblems.slice(0, 20)
     },
     listing_gaps: gaps,
+    social_posts: { awaiting_approval: awaiting.slice(0, 20), need_attention: attention.slice(0, 20) },
     listings_count: listings.length
   };
   return { facts, tasks: buildTasks(facts) };
@@ -83,10 +96,15 @@ function buildFacts(db, user, { bounds: [t0, t1, t2], tz }, now = Date.now()) {
 function buildTasks(f) {
   const t = [];
   const label = r => r.property_id + (r.address ? ` · ${r.address}` : '');
+  const sp = f.social_posts || { awaiting_approval: [], need_attention: [] };
+  const PN = { instagram: 'Instagram', facebook: 'Facebook', tiktok: 'TikTok' };
+  for (const j of sp.need_attention) t.push({ when: 'overdue', kind: 'post', listing_id: j.listing_id, text: j.problem === 'needs_check'
+    ? `Check ${PN[j.platform]} for the ${label(j)} post: it may or may not have gone out.` : `The ${PN[j.platform]} post for ${label(j)} failed. Retry it from the property page.` });
   for (const p of f.overdue_posts) t.push({ when: 'overdue', kind: 'post', listing_id: p.listing_id, text: `Post for ${label(p)} was due ${p.due}. Publish it or mark it as posted.` });
   for (const e of f.enquiries.waiting_over_24h) t.push({ when: 'overdue', kind: 'enquiry', listing_id: e.listing_id, text: `${e.name} has waited ${e.hours_waiting} h for a reply about ${e.property_id}.` });
   for (const p of f.today.posts.filter(x => x.status === 'scheduled')) t.push({ when: 'today', kind: 'post', listing_id: p.listing_id, text: `Publish the post for ${label(p)} at ${p.time}${p.handle ? ' on ' + p.handle : ''}.` });
   for (const p of f.enquiries.by_property.filter(x => x.new)) t.push({ when: 'today', kind: 'enquiry', listing_id: p.listing_id, text: `Reply to ${p.new} new enquir${p.new === 1 ? 'y' : 'ies'} for ${label(p)}.` });
+  for (const g of sp.awaiting_approval) t.push({ when: 'today', kind: 'post', listing_id: g.listing_id, text: `Review and approve the ${g.status ? g.status + ' ' : ''}posts for ${label(g)}.` });
   const failed = f.enquiries.email_problems.filter(e => e.problem === 'failed');
   const outbox = f.enquiries.email_problems.filter(e => e.problem === 'outbox');
   for (const e of failed) t.push({ when: 'today', kind: 'email', listing_id: e.listing_id, text: `Email to ${e.name} about ${e.property_id} failed. Follow up another way.` });

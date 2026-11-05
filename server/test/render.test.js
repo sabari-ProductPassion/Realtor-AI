@@ -69,6 +69,16 @@ test('a change to a fact changes the affected slides only', async t => {
   assert.equal(a[1].sha256, b[1].sha256, 'photo slides do not');
 });
 
+test('an AI-generated photo gets its label in the rendered image', async t => {
+  if (skip) return t.skip(skip);
+  const plain = (await renderer.render({ ...input(), formats: ['tiktok'] })).tiktok;
+  const ai = (await renderer.render({ ...input(), photos: PHOTOS.map((buffer, k) => ({ buffer, mime: 'image/png', ai_generated: k === 1 })), formats: ['tiktok'] })).tiktok;
+  assert.deepEqual(ai.map(s => s.ai_label), [false, true, false, false]);
+  assert.deepEqual(plain.map(s => s.ai_label), [false, false, false, false]);
+  assert.notEqual(ai[1].sha256, plain[1].sha256, 'the label is drawn');
+  assert.equal(ai[0].sha256, plain[0].sha256, 'slides without the AI photo are unchanged');
+});
+
 test('media sets: stored per listing x platform, served at /media, reused when unchanged, new URLs when facts change', async t => {
   if (skip) return t.skip(skip);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'media-'));

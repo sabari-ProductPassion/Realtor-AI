@@ -11,6 +11,7 @@
     { key: 'bathrooms', label: 'Bathrooms', type: 'num', icon: '#', width: 116, num: true },
     { key: 'area_sqm', label: 'Area (m²)', type: 'num', icon: '#', width: 112, num: true },
     { key: 'ber', label: 'BER', type: 'text', icon: '⚡', width: 84 },
+    { key: 'status', label: 'Status', type: 'text', icon: '◉', width: 136 },
     { key: 'price', label: 'List price', type: 'money', icon: '€', width: 136, num: true },
     { key: 'features', label: 'Key features', type: 'tags', icon: '≡', width: 300 },
     { key: 'images', label: 'Images', type: 'images', icon: '▣', width: 184 },
@@ -37,7 +38,7 @@
     });
     if (res.status === 401) { location.href = '/login'; throw new Error('Not logged in.'); }
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw Object.assign(new Error(data.error || 'Something went wrong. Try again.'), { status: res.status, fields: data.fields });
+    if (!res.ok) throw Object.assign(new Error(data.error || 'Something went wrong. Try again.'), { status: res.status, fields: data.fields, reasons: data.reasons });
     return data;
   }
 
@@ -483,7 +484,7 @@
     const g = $('gallery'); g.innerHTML = '';
     l.images.forEach((iid, i) => {
       const li = document.createElement('li');
-      li.innerHTML = '<button type="button" class="open"><img alt=""></button><div class="bar"><span></span><button type="button">Remove</button></div>';
+      li.innerHTML = '<button type="button" class="open"><img alt=""></button><div class="bar"><span></span><label class="ai"><input type="checkbox"> AI image</label><button type="button" class="rm">Remove</button></div>';
       const img = li.querySelector('img'); img.src = `/api/listings/${l.id}/images/${iid}?size=thumb`;
       img.alt = `Photo ${i + 1} of ${l.property_id}`;
       li.querySelector('.open').setAttribute('aria-label', `View photo ${i + 1} full size`);
@@ -492,12 +493,21 @@
         $('gallery').hidden = true; $('viewer').hidden = false; $('viewerBack').focus();
       };
       li.querySelector('.bar span').textContent = `Photo ${i + 1}`;
-      const rm = li.querySelector('.bar button'); rm.setAttribute('aria-label', `Remove photo ${i + 1}`);
+      const ai = li.querySelector('.ai input'), isAI = (l.ai_images || []).includes(iid);
+      ai.checked = isAI; ai.setAttribute('aria-label', `Photo ${i + 1} is AI-generated or AI-edited`);
+      li.querySelector('.ai').title = 'AI-generated or AI-edited images get a visible label on the slides and a note in the captions.';
+      ai.onchange = async () => {
+        ai.disabled = true;
+        try { const { listing } = await api('PATCH', `/api/listings/${l.id}/images/${iid}`, { ai_generated: ai.checked }); Object.assign(l, listing); renderGallery(); }
+        catch (err) { ai.checked = !ai.checked; toast(err.message); } finally { ai.disabled = false; }
+      };
+      if (isAI) { const t = document.createElement('span'); t.className = 'tag ai-tag'; t.textContent = 'AI'; li.appendChild(t); }
+      const rm = li.querySelector('.bar .rm'); rm.setAttribute('aria-label', `Remove photo ${i + 1}`);
       rm.onclick = async () => {
         rm.disabled = true;
         try {
           const { listing } = await api('DELETE', `/api/listings/${l.id}/images/${iid}`);
-          l.images = listing.images; renderGallery(); refreshRow(l);
+          l.images = listing.images; l.ai_images = listing.ai_images; renderGallery(); refreshRow(l);
         } catch (err) { rm.disabled = false; toast(err.message); }
       };
       if (i === 0) { const t = document.createElement('span'); t.className = 'tag'; t.textContent = 'Cover'; li.appendChild(t); }
@@ -537,7 +547,7 @@
   $('imgDialog').addEventListener('close', () => {
     const id = imgListing; imgListing = null;
     if (!$('viewProperty').hidden && pp.id === id) {
-      renderGalleryHero(); refreshCarouselCard();
+      renderGalleryHero(); refreshCarouselCard(); refreshGroups();
       const facts = $('factsCard'); if (facts) facts.replaceWith(factsCard(cur())); // photo count
       return;
     }
@@ -877,7 +887,7 @@
   };
 
   /* ---------- property page (/listings/:id) ---------- */
-  const pp = { id: null, listing: null, posts: [], enquiries: [], selected: new Set(), filter: 'all', mail: null, editingSeller: false, nb: null, nbTimer: null, groups: [], sched: null };
+  const pp = { id: null, listing: null, posts: [], enquiries: [], selected: new Set(), filter: 'all', mail: null, editingSeller: false, nb: null, nbTimer: null, groups: [], sched: null, blocked: {} };
   const SOURCE_LABEL = { enquiry_form: 'Enquiry form', instagram: 'Instagram', website: 'Website', daft: 'Daft.ie', myhome: 'MyHome.ie',
     phone: 'Phone call', walk_in: 'Walk-in', referral: 'Referral', other: 'Other' };
   const STATUS_LABEL = { new: 'New', contacted: 'Contacted', viewing_booked: 'Viewing booked', closed: 'Closed' };
@@ -937,6 +947,7 @@
       const { listing } = await api('PATCH', `/api/listings/${pp.id}`, patch);
       Object.assign(cur(), listing); pp.listing = cur();
       if (okMsg) toast(okMsg);
+      refreshGroups(); // a status change drafts posts; a fact change revokes approvals
       return true;
     } catch (err) { toast(err.message); return false; }
   }
@@ -977,6 +988,14 @@
     return h('label', { class: 'ber ' + grade, title: 'Change BER rating' }, h('span', { class: 'k', text: 'BER' }), h('span', { class: 'v', text: v || 'Not set' }), sel);
   }
 
+  const LISTING_STATUSES = ['Just Listed', 'Price Reduced', 'Sale Agreed', 'Sold'];
+  function statusPicker(l) {
+    const sel = h('select', { class: 'status-pick', 'aria-label': 'Listing status', title: 'Changing the status drafts new social posts for your approval',
+      onchange: async e => { if (await patchListing({ status: e.target.value }, `Status: ${e.target.value}. New posts drafted for your approval.`)) renderProperty(); } },
+      LISTING_STATUSES.map(s => h('option', { value: s, text: s })));
+    sel.value = l.status || 'Just Listed';
+    return sel;
+  }
   function headerCard(l) {
     const fact = (n, label) => h('span', {}, n == null ? '—' : dec.format(n), h('small', { text: label }));
     const desc = h('textarea', { class: 'desc-box', rows: 4, maxlength: 5000, 'aria-label': 'Description',
@@ -984,7 +1003,7 @@
     desc.value = l.description || '';
     desc.addEventListener('change', () => patchListing({ description: desc.value }, 'Description saved'));
     return h('section', { class: 'card pp-head', 'aria-labelledby': 'ppAddr' },
-      h('div', { class: 'tags' }, h('span', { class: 'pill', text: l.property_id }), berBadge(l)),
+      h('div', { class: 'tags' }, h('span', { class: 'pill', text: l.property_id }), berBadge(l), statusPicker(l)),
       h('h1', { id: 'ppAddr', text: l.address || 'No address yet' }),
       h('div', { class: 'price-row' },
         h('div', { class: 'gp' }, h('small', { text: 'Guide price' }), h('b', { text: l.price == null ? 'Not set' : eur.format(l.price) })),
@@ -1059,6 +1078,10 @@
     if (old.length) card.append(h('p', { class: 'soc-old', text: `${old.length} cancelled post group${old.length === 1 ? '' : 's'} not shown.` }));
     return card;
   }
+  async function refreshGroups() {
+    const id = pp.id; if (!id) return;
+    try { const { groups } = await api('GET', `/api/listings/${id}/post-groups`); if (pp.id === id) { pp.groups = groups; if (!pp.sched) rerenderSocial(); } } catch (e) {}
+  }
   function rerenderSocial() { const old = $('socCard'); if (old) old.replaceWith(socialCard()); }
   function setGroup(g) {
     const i = (pp.groups || []).findIndex(x => x.id === g.id);
@@ -1070,7 +1093,7 @@
     const jobs = {};
     for (const [k] of PLATS) {
       const j = g && g.jobs.find(x => x.platform === k && x.status !== 'cancelled');
-      jobs[k] = { on: g ? !!j : true, offset_min: j ? j.offset_min : 0, caption: j ? j.caption : null };
+      jobs[k] = { on: g ? !!j : true, offset_min: j ? j.offset_min : 0, caption: j && !j.caption_auto ? j.caption : null };
     }
     pp.sched = { groupId: g ? g.id : null, at: localInput(t), template: g ? g.template : 0, jobs };
     rerenderSocial();
@@ -1086,7 +1109,7 @@
     const rows = PLATS.map(([k, name, max]) => {
       const j = st.jobs[k];
       const count = h('span', { class: 'soc-count' });
-      const cap = h('textarea', { rows: 4, maxlength: max, 'aria-label': `${name} caption`, placeholder: st.groupId ? '' : 'Leave empty to use a caption written from the listing facts' });
+      const cap = h('textarea', { rows: 4, maxlength: max, 'aria-label': `${name} caption`, placeholder: 'Leave empty to use a caption written from the listing facts' });
       cap.value = j.caption || '';
       const upd = () => { j.caption = cap.value || null; count.textContent = `${cap.value.length} / ${max}`; count.classList.toggle('over', cap.value.length > max); };
       cap.addEventListener('input', upd); upd();
@@ -1103,8 +1126,7 @@
       const jobs = {};
       for (const k of platforms) {
         const o = Number(st.jobs[k].offset_min);
-        jobs[k] = { offset_min: Number.isFinite(o) ? Math.round(o) : 0 };
-        if (st.jobs[k].caption) jobs[k].caption = st.jobs[k].caption;
+        jobs[k] = { offset_min: Number.isFinite(o) ? Math.round(o) : 0, caption: st.jobs[k].caption || '' }; // '' = written from the listing
       }
       const body = { scheduled_at: when.toISOString(), template: st.template, platforms, jobs };
       try {
@@ -1124,8 +1146,14 @@
   }
 
   async function groupAction(g, action, okMsg) {
-    try { const { group } = await api('POST', `/api/post-groups/${g.id}/${action}`, {}); setGroup(group); rerenderSocial(); if (okMsg) toast(okMsg); return group; }
-    catch (e) { toast(e.message); return null; }
+    try {
+      const { group } = await api('POST', `/api/post-groups/${g.id}/${action}`, {});
+      delete pp.blocked[g.id]; setGroup(group); rerenderSocial(); if (okMsg) toast(okMsg); return group;
+    } catch (e) {
+      if (e.reasons) { pp.blocked[g.id] = e.reasons; refreshGroups().then(rerenderSocial); toast('Not approved: fix the problems listed.'); }
+      else toast(e.message);
+      return null;
+    }
   }
   async function previewGroup(id) {
     const box = document.querySelector(`.soc-group[data-id="${id}"] .soc-prev`);
@@ -1174,7 +1202,8 @@
       h('div', { class: 'soc-ghead' }, h('b', { text: whenText(g.scheduled_at) }),
         h('span', { class: 'car-badge ' + (g.state === 'approved' ? 'ready' : 'notyet'), text: GROUP_LABEL[g.state] }),
         g.trigger === 'status_change' && g.listing_status ? h('span', { class: 'chip', text: g.listing_status }) : null),
-      chips, prev, acts);
+      chips, (pp.blocked[g.id] || []).length ? h('div', { class: 'soc-block', role: 'alert' }, h('b', { text: 'Publishing is blocked until these are fixed:' }),
+        h('ul', {}, pp.blocked[g.id].map(r => h('li', { text: r })))) : null, prev, acts);
   }
 
   /* ---------- neighbourhood (generated in the background on the server) ---------- */

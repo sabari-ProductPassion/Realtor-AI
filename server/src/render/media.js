@@ -20,14 +20,17 @@ function createMediaService({ db, renderer, storage }) {
     const user = db.getUserById(userId) || {};
     const d = slideData(listing, user, db.nbGetData(listingId, userId));
     const photos = listing.images.map(iid => db.getImage(iid, listingId, userId)).filter(Boolean)
-      .map(i => ({ buffer: Buffer.from(i.data), mime: i.mime }));
+      .map(i => ({ buffer: Buffer.from(i.data), mime: i.mime, ai_generated: !!i.ai_generated }));
     const avatar = db.getAvatar(userId);
     const agentPhoto = avatar ? { buffer: Buffer.from(avatar.data), mime: avatar.mime } : null;
     const fingerprint = {
-      d, template, photos: photos.map(p => sha(p.buffer)), agentPhoto: agentPhoto ? sha(agentPhoto.buffer) : null,
+      d, template, photos: photos.map(p => sha(p.buffer)), ai_photos: photos.map(p => p.ai_generated), agentPhoto: agentPhoto ? sha(agentPhoto.buffer) : null,
       renderer: renderer.version()
     };
-    return { listing, d, photos, agentPhoto, template, fingerprint };
+    const { renderer: _r, ...content } = fingerprint;
+    // inputHash: exactly what was rendered (matches a set's manifest). snapshotHash: what the agent approved,
+    // independent of the drawing code's version, so a server update doesn't revoke approvals.
+    return { listing, d, photos, agentPhoto, template, fingerprint, inputHash: sha(JSON.stringify(fingerprint)), snapshotHash: sha(JSON.stringify(content)) };
   }
 
   async function prepare(userId, listingId, platform, opts = {}) {
@@ -41,7 +44,7 @@ function createMediaService({ db, renderer, storage }) {
     for (const s of out[platform]) {
       const key = `${setId}/${String(s.index + 1).padStart(2, '0')}.jpg`;
       const url = await storage.put(key, s.buffer);
-      slides.push({ index: s.index, kind: s.kind, width: s.width, height: s.height, mime: s.mime, bytes: s.buffer.length, sha256: s.sha256, key, url });
+      slides.push({ index: s.index, kind: s.kind, ai_label: !!s.ai_label, width: s.width, height: s.height, mime: s.mime, bytes: s.buffer.length, sha256: s.sha256, key, url });
     }
     const manifest = { set_id: setId, platform, listing_id: listingId, template: input.template, renderer: input.fingerprint.renderer,
       input_hash: sha(JSON.stringify(input.fingerprint)), facts: input.d, slides };

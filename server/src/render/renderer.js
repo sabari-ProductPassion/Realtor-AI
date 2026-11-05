@@ -74,7 +74,7 @@ function createRenderer({ executablePath = process.env.CHROMIUM_PATH || undefine
     return page;
   }
 
-  /* input = { d, photos: [{buffer, mime}], agentPhoto: {buffer, mime} | null, logo: {buffer, mime} | null,
+  /* input = { d, photos: [{buffer, mime, ai_generated}], agentPhoto: {buffer, mime} | null, logo: {buffer, mime} | null,
                template: 0-4, formats: ['instagram', 'facebook', 'tiktok'] }
      → { instagram: [{ index, kind, width, height, mime, buffer, sha256 }], ... } */
   function render(input) {
@@ -89,12 +89,12 @@ function createRenderer({ executablePath = process.env.CHROMIUM_PATH || undefine
     const ref = img => { if (!img) return null; const id = String(++n); images.set(id, img); return `${ORIGIN}/img/${id}`; };
     const job = {
       d: input.d, template: input.template || 0, formats: input.formats, quality,
-      photos: (input.photos || []).map(ref), agentPhoto: ref(input.agentPhoto), logo: ref(input.logo)
+      photos: (input.photos || []).map(ref), aiPhotos: (input.photos || []).map(p => !!(p && p.ai_generated)), agentPhoto: ref(input.agentPhoto), logo: ref(input.logo)
     };
     const out = await p.evaluate(async job => {
       const load = src => src ? new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = () => rej(new Error('image failed to load')); im.src = src; }) : null;
       const photos = await Promise.all(job.photos.map(load));
-      const model = { d: job.d, photos, agentImg: await load(job.agentPhoto), logoImg: await load(job.logo) };
+      const model = { d: job.d, photos, aiPhotos: job.aiPhotos, agentImg: await load(job.agentPhoto), logoImg: await load(job.logo) };
       const result = {};
       for (const id of job.formats) {
         const fmt = LISTING_FORMATS[id];
@@ -102,8 +102,8 @@ function createRenderer({ executablePath = process.env.CHROMIUM_PATH || undefine
         const slides = ListingRender.slideList(model, fmt);
         result[id] = slides.map((s, i) => {
           const c = document.createElement('canvas'); c.width = fmt.w; c.height = fmt.h;
-          ListingRender.drawSlide(c.getContext('2d'), model, slides, i, job.template, fmt);
-          return { index: i, kind: s.kind, width: c.width, height: c.height, mime: fmt.mime, data: c.toDataURL(fmt.mime, job.quality).split(',')[1] };
+          const info = ListingRender.drawSlide(c.getContext('2d'), model, slides, i, job.template, fmt);
+          return { index: i, kind: s.kind, ai_label: info.aiLabel, width: c.width, height: c.height, mime: fmt.mime, data: c.toDataURL(fmt.mime, job.quality).split(',')[1] };
         });
       }
       return result;

@@ -148,3 +148,26 @@ test('slide list: cover, photos, neighbourhood, contact, within each format\'s s
   assert.deepEqual(kinds(FORMATS.instagram, 1, { ...LONG, neighbourhood: null }), ['cover', 'contact'], 'minimum of 2');
   assert.deepEqual(kinds(FORMATS.facebook, 0, { ...LONG, neighbourhood: null }), ['cover', 'contact']);
 });
+
+test('AI-generated images carry a visible label inside the safe area; other slides do not', () => {
+  for (const fmt of Object.values(FORMATS)) {
+    const s = fmt.safe, L = s.left, Rt = fmt.w - s.right, T = s.top, B = fmt.h - s.bottom;
+    for (let t = 0; t < R.TEMPLATES.length; t++) {
+      const mdl = { ...model(), aiPhotos: [false, true, false] };
+      const slides = R.slideList(mdl, fmt);
+      const where = k => `${fmt.id} / ${R.TEMPLATES[t].name} / slide ${k + 1} (${slides[k].kind})`;
+      slides.forEach((sl, k) => {
+        const ctx = fakeCtx(fmt.w, fmt.h);
+        const info = R.drawSlide(ctx, mdl, slides, k, t, fmt);
+        const labels = ctx.__boxes.filter(b => b.kind === 'text' && b.text === R.AI_LABEL);
+        const expected = sl.kind === 'photo' && sl.idx === 1;
+        assert.equal(labels.length, expected ? 1 : 0, where(k));
+        assert.equal(info.aiLabel, expected, where(k));
+        for (const b of labels) assert.ok(b.x0 >= L - 1 && b.x1 <= Rt + 1 && b.y0 >= T - 1 && b.y1 <= B + 1, `${where(k)}: label inside the safe area`);
+      });
+      const cover = { ...model(), aiPhotos: [true] };
+      const cs = R.slideList(cover, fmt);
+      assert.ok(R.drawSlide(fakeCtx(fmt.w, fmt.h), cover, cs, 0, t, fmt).aiLabel, `${fmt.id} / ${R.TEMPLATES[t].name}: AI cover photo labelled`);
+    }
+  }
+});

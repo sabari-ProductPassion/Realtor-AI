@@ -22,8 +22,8 @@ function createPublishStore(db) {
                      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(userId, listingId, trigger, listingStatus, template, scheduledAt, now, now);
         const gid = Number(g.lastInsertRowid);
         for (const j of jobs) {
-          q(`INSERT INTO post_jobs (group_id, user_id, platform, offset_min, scheduled_at, caption, status, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'draft', ?)`)
-            .run(gid, userId, j.platform, j.offset_min || 0, scheduledAt == null ? null : scheduledAt + (j.offset_min || 0) * 60000, j.caption, now);
+          q(`INSERT INTO post_jobs (group_id, user_id, platform, offset_min, scheduled_at, caption, caption_auto, status, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'draft', ?)`)
+            .run(gid, userId, j.platform, j.offset_min || 0, scheduledAt == null ? null : scheduledAt + (j.offset_min || 0) * 60000, j.caption, j.caption_auto ? 1 : 0, now);
         }
         db.exec('COMMIT');
         return gid;
@@ -33,6 +33,7 @@ function createPublishStore(db) {
     groupsForListing: (userId, listingId) => q('SELECT * FROM post_groups WHERE user_id = ? AND listing_id = ? ORDER BY id DESC').all(userId, listingId).map(row),
     groupsInRange: (userId, from, to) => q(`SELECT g.*, l.property_id, l.address FROM post_groups g JOIN listings l ON l.id = g.listing_id AND l.user_id = g.user_id
       WHERE g.user_id = ? AND g.state != 'cancelled' AND g.scheduled_at >= ? AND g.scheduled_at < ? ORDER BY g.scheduled_at`).all(userId, from, to).map(row),
+    approvedGroups: (userId, listingId) => q(`SELECT * FROM post_groups WHERE user_id = ? AND state = 'approved' AND (? IS NULL OR listing_id = ?)`).all(userId, listingId, listingId).map(row),
     jobs: groupId => q('SELECT * FROM post_jobs WHERE group_id = ? ORDER BY platform').all(groupId).map(jobRow),
     job: (id, userId) => jobRow(q('SELECT * FROM post_jobs WHERE id = ? AND user_id = ?').get(id, userId)),
     jobById: id => jobRow(q('SELECT * FROM post_jobs WHERE id = ?').get(id)),

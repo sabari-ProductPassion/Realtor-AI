@@ -104,7 +104,9 @@ function openDb(dbPath) {
     for (const [name, def] of defs) if (!have.includes(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${def}`);
   };
   addCols('listings', [['ber', "TEXT NOT NULL DEFAULT ''"], ['seller_email', "TEXT NOT NULL DEFAULT ''"],
-    ['description', "TEXT NOT NULL DEFAULT ''"], ['enquiry_token', 'TEXT']]);
+    ['description', "TEXT NOT NULL DEFAULT ''"], ['enquiry_token', 'TEXT'],
+    ['status', "TEXT NOT NULL DEFAULT 'Just Listed'"]]);                    // Just Listed | Price Reduced | Sale Agreed | Sold
+  addCols('listing_images', [['ai_generated', 'INTEGER NOT NULL DEFAULT 0']]); // AI-made or AI-edited: labelled on slides and in captions
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS listings_enquiry_token ON listings(enquiry_token)');
   db.exec('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)'); // server-wide values (e.g. media salt)
   /* Schedule once, publish everywhere: a post group (one "Schedule listing") with one job per platform. */
@@ -155,6 +157,7 @@ function openDb(dbPath) {
       at        INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS audit_entity ON audit_log(entity, entity_id);`);
+  addCols('post_jobs', [['caption_auto', 'INTEGER NOT NULL DEFAULT 0']]); // 1 = default caption, rewritten from the listing at each preview
   /* Neighbourhood profile (generated, never user-editable) and its job state. */
   addCols('listings', [['neighbourhood_data', 'TEXT'], ['neighbourhood_summary', 'TEXT'], ['neighbourhood_generated_at', 'INTEGER']]);
   db.exec(`CREATE TABLE IF NOT EXISTS neighbourhood_jobs (
@@ -201,12 +204,12 @@ function openDb(dbPath) {
     getListing: db.prepare('SELECT * FROM listings WHERE id = ? AND user_id = ?'),
     propertyIds: db.prepare('SELECT property_id FROM listings WHERE user_id = ?'),
     deleteListing: db.prepare('DELETE FROM listings WHERE id = ? AND user_id = ?'),
-    imagesForUser: db.prepare(`SELECT i.id, i.listing_id FROM listing_images i JOIN listings l ON l.id = i.listing_id
+    imagesForUser: db.prepare(`SELECT i.id, i.listing_id, i.ai_generated FROM listing_images i JOIN listings l ON l.id = i.listing_id
                                WHERE l.user_id = ? ORDER BY i.id`),
-    imagesForListing: db.prepare('SELECT id FROM listing_images WHERE listing_id = ? ORDER BY id'),
+    imagesForListing: db.prepare('SELECT id, ai_generated FROM listing_images WHERE listing_id = ? ORDER BY id'),
     countImages: db.prepare('SELECT COUNT(*) AS n FROM listing_images WHERE listing_id = ?'),
-    insertImage: db.prepare('INSERT INTO listing_images (listing_id, mime, data, thumb, created_at) VALUES (?, ?, ?, ?, ?)'),
-    getImage: db.prepare(`SELECT i.mime, i.data, i.thumb FROM listing_images i JOIN listings l ON l.id = i.listing_id
+    insertImage: db.prepare('INSERT INTO listing_images (listing_id, mime, data, thumb, ai_generated, created_at) VALUES (?, ?, ?, ?, ?, ?)'),
+    getImage: db.prepare(`SELECT i.mime, i.data, i.thumb, i.ai_generated FROM listing_images i JOIN listings l ON l.id = i.listing_id
                           WHERE i.id = ? AND i.listing_id = ? AND l.user_id = ?`),
     /* Scheduled posts show the linked listing's current Property ID; address is what the post was made with. */
     listPosts: db.prepare(`SELECT p.id, l.id AS listing_id, COALESCE(l.property_id, p.property_id) AS property_id,
@@ -240,17 +243,18 @@ function openDb(dbPath) {
 
   /* Editable listing columns. Names are fixed here, never taken from the request. */
   const LISTING_COLS = ['property_id', 'address', 'bedrooms', 'bathrooms', 'area_sqm', 'price', 'features', 'seller_name', 'seller_phone',
-    'ber', 'seller_email', 'description'];
+    'ber', 'seller_email', 'description', 'status'];
 
-  function rowToListing(r, imageIds) {
+  function rowToListing(r, imageRows) {
+    const rows = imageRows || [];
     let features = [];
     try { features = JSON.parse(r.features); } catch {}
     return {
       id: r.id, property_id: r.property_id, address: r.address, bedrooms: r.bedrooms, bathrooms: r.bathrooms,
       area_sqm: r.area_sqm, price: r.price, features, seller_name: r.seller_name, seller_phone: r.seller_phone,
-      ber: r.ber, seller_email: r.seller_email, description: r.description, enquiry_token: r.enquiry_token || null,
+      ber: r.ber, status: r.status || 'Just Listed', seller_email: r.seller_email, description: r.description, enquiry_token: r.enquiry_token || null,
       neighbourhood_summary: r.neighbourhood_summary || null, neighbourhood_generated_at: r.neighbourhood_generated_at || null,
-      images: imageIds || [], created_at: r.created_at, updated_at: r.updated_at
+      images: rows.map(i => i.id), ai_images: rows.filter(i => i.ai_generated).map(i => i.id), created_at: r.created_at, updated_at: r.updated_at
     };
   }
   const toDb = (k, v) => k === 'features' ? JSON.stringify(v) : v;
@@ -265,7 +269,7 @@ function openDb(dbPath) {
 
   function getListing(id, userId) {
     const r = q.getListing.get(id, userId);
-    return r ? rowToListing(r, q.imagesForListing.all(id).map(i => i.id)) : null;
+    return r ? rowToListing(r, q.imagesForListing.all(id)) : null;
   }
 
   return {
@@ -291,9 +295,9 @@ function openDb(dbPath) {
 
     listListings(userId) {
       const imgs = new Map();
-      for (const { id, listing_id } of q.imagesForUser.all(userId)) {
-        if (!imgs.has(listing_id)) imgs.set(listing_id, []);
-        imgs.get(listing_id).push(id);
+      for (const i of q.imagesForUser.all(userId)) {
+        if (!imgs.has(i.listing_id)) imgs.set(i.listing_id, []);
+        imgs.get(i.listing_id).push(i);
       }
       return q.listListings.all(userId).map(r => rowToListing(r, imgs.get(r.id)));
     },
@@ -322,11 +326,13 @@ function openDb(dbPath) {
     deleteListing: (id, userId) => q.deleteListing.run(id, userId).changes > 0,
 
     countImages: listingId => q.countImages.get(listingId).n,
-    addImage(listingId, mime, data, thumb) {
-      return Number(q.insertImage.run(listingId, mime, data, thumb, Date.now()).lastInsertRowid);
+    addImage(listingId, mime, data, thumb, aiGenerated = false) {
+      return Number(q.insertImage.run(listingId, mime, data, thumb, aiGenerated ? 1 : 0, Date.now()).lastInsertRowid);
     },
     getImage: (imageId, listingId, userId) => q.getImage.get(imageId, listingId, userId) || null,
     deleteImage: (imageId, listingId, userId) => q.deleteImage.run(imageId, listingId, userId).changes > 0,
+    setImageAI: (imageId, listingId, userId, on) => db.prepare(`UPDATE listing_images SET ai_generated = ? WHERE id = ? AND listing_id IN
+      (SELECT id FROM listings WHERE id = ? AND user_id = ?)`).run(on ? 1 : 0, imageId, listingId, listingId, userId).changes > 0,
 
     listPosts(userId, from = 0, to = 8.64e15, listingId = null) {
       return q.listPosts.all(userId, from, to, listingId, listingId).map(p => ({ ...p, has_image: !!p.has_image }));

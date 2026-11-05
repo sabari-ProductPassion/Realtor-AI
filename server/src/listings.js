@@ -45,6 +45,11 @@ function phone(v) {
   return r;
 }
 
+const STATUSES = ['Just Listed', 'Price Reduced', 'Sale Agreed', 'Sold'];
+function status(v) {
+  const hit = typeof v === 'string' && STATUSES.find(x => x.toLowerCase() === v.trim().toLowerCase());
+  return hit ? { value: hit } : { error: 'Status must be Just Listed, Price Reduced, Sale Agreed or Sold.' };
+}
 const BER = ['A1', 'A2', 'A3', 'B1', 'B2', 'B3', 'C1', 'C2', 'C3', 'D1', 'D2', 'E1', 'E2', 'F', 'G', 'Exempt'];
 function ber(v) {
   if (v === null || v === undefined || v === '') return { value: '' };
@@ -81,7 +86,8 @@ const RULES = {
   seller_phone: phone,
   ber,
   seller_email: v => email(v, 'Seller email'),
-  description: v => longText(v, 5000, 'Description')
+  description: v => longText(v, 5000, 'Description'),
+  status
 };
 
 /* Validates only the keys present in `body`. Unknown keys are ignored. */
@@ -124,4 +130,4 @@ function validateProfile(body) {
   return { value, errors };
 }
 
-module.exports = { validateListing, validateProfile, decodeImage, LIMITS, BER, text, longText, email, phone };
+module.exports = { validateListing, validateProfile, decodeImage, LIMITS, BER, STATUSES, text, longText, email, phone };

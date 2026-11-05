@@ -16,6 +16,7 @@ const { createPublishStore } = require('./publish/store');
 const { createPublishingService } = require('./publish/service');
 const { createPublishWorker } = require('./publish/worker');
 const { createDryRunAdapter } = require('./publish/adapters/dry-run');
+const { createGuardrails } = require('./publish/guardrails');
 const { createDoeSchools } = require('./neighbourhood/providers/doe-schools');
 const { createRenderer } = require('./render/renderer');
 const { createLocalStorage, isKey: isMediaKey } = require('./render/storage');
@@ -74,8 +75,18 @@ function createApp(opts = {}) {
   const pubStore = createPublishStore(db.raw);
   const outboxDir = opts.outboxDir || path.join(__dirname, '..', 'data', 'outbox');
   const adapters = { ...Object.fromEntries(['instagram', 'facebook', 'tiktok'].map(p => [p, createDryRunAdapter(p, { outboxDir, storage })])), ...(pubOpts.adapters || {}) };
-  const publishing = createPublishingService({ store: pubStore, media, now: pubOpts.now, guardrails: pubOpts.guardrails || null });
-  const worker = createPublishWorker({ store: pubStore, adapters, now: pubOpts.now, guard: pubOpts.guard, backoff: pubOpts.backoff, log: pubOpts.log });
+  // Guardrails block approval and publishing; live posting also needs the official SEAI BER motif (BER_ASSETS_OFFICIAL=1).
+  const guardrails = pubOpts.guardrails || createGuardrails({ berOfficial: !!opts.berAssetsOfficial });
+  const publishing = createPublishingService({ store: pubStore, media, now: pubOpts.now, guardrails });
+  const guard = async (job, group, adapter) => guardrails.checkJob({ job, group, inputs: media.inputsFor(job.user_id, group.listing_id, { template: group.template }), live: !!(adapter && adapter.live) });
+  const worker = createPublishWorker({ store: pubStore, adapters, now: pubOpts.now, guard, backoff: pubOpts.backoff, log: pubOpts.log });
+  /* Listing changes: revoke approvals made on old content; a status change drafts a post group. Never fails the request. */
+  const afterListingChange = (userId, listingId, status) => {
+    try {
+      if (status) publishing.statusEvent(userId, listingId, status);
+      publishing.revalidate(userId, listingId);
+    } catch (e) { console.error('publishing: after listing change', listingId, e.message); }
+  };
   if (pubOpts.autoStart !== false) worker.start();
 
   db.purgeExpired();
@@ -212,11 +223,12 @@ function createApp(opts = {}) {
       const a = db.getAvatar(user.id);
       return a ? sendImage(res, a.mime, a.data) : json(res, 404, { error: 'No profile photo.' });
     }
-    if (req.method === 'DELETE') { db.setAvatar(user.id, null, null); return json(res, 200, { ok: true }); }
+    if (req.method === 'DELETE') { db.setAvatar(user.id, null, null); afterListingChange(user.id, null); return json(res, 200, { ok: true }); }
     const body = await readJson(req, MAX_IMAGE_BODY);
     const img = L.decodeImage(body.image, L.LIMITS.avatarBytes);
     if (img.error) return json(res, img.status || 400, { error: img.error });
     db.setAvatar(user.id, img.data, img.mime);
+    afterListingChange(user.id, null);
     json(res, 200, { ok: true });
   }
 
@@ -229,6 +241,7 @@ function createApp(opts = {}) {
       try {
         const created = db.createListing(user.id, value);
         if (created.address.trim()) queueNeighbourhood(created.id, user.id);
+        afterListingChange(user.id, created.id, created.status); // "Just Listed" draft
         return json(res, 201, { listing: db.getListing(created.id, user.id) });
       }
       catch (e) { if (e.code === 'DUPLICATE') return json(res, 409, { error: e.message, fields: { property_id: e.message } }); throw e; }
@@ -243,6 +256,7 @@ function createApp(opts = {}) {
       db.updateListing(listingId, user.id, value);
       // A new or changed address (Eircode is read from it) refreshes the neighbourhood after a short pause.
       if (value.address !== undefined && value.address.trim() !== before.address.trim()) queueNeighbourhood(listingId, user.id, { clear: true });
+      afterListingChange(user.id, listingId, value.status && value.status !== before.status ? value.status : null);
       json(res, 200, { listing: db.getListing(listingId, user.id) });
     }
     catch (e) { if (e.code === 'DUPLICATE') return json(res, 409, { error: e.message, fields: { property_id: e.message } }); throw e; }
@@ -279,11 +293,20 @@ function createApp(opts = {}) {
       const thumb = L.decodeImage(body.thumb, L.LIMITS.thumbBytes);
       if (thumb.error) return json(res, thumb.status || 400, { error: 'Thumbnail: ' + thumb.error });
       if (thumb.mime !== 'image/jpeg') return json(res, 400, { error: 'Thumbnail must be a JPEG.' });
-      const id = db.addImage(listingId, full.mime, full.data, thumb.data);
+      const id = db.addImage(listingId, full.mime, full.data, thumb.data, body.ai_generated === true);
+      afterListingChange(user.id, listingId);
       return json(res, 201, { id, listing: db.getListing(listingId, user.id) });
+    }
+    if (req.method === 'PATCH') { // mark an image as AI-generated (or not): labelled on slides and in captions
+      const body = await readJson(req);
+      if (typeof body.ai_generated !== 'boolean') return json(res, 400, { error: 'Send ai_generated: true or false.' });
+      if (!db.setImageAI(imageId, listingId, user.id, body.ai_generated)) return json(res, 404, { error: 'Image not found.' });
+      afterListingChange(user.id, listingId);
+      return json(res, 200, { listing: db.getListing(listingId, user.id) });
     }
     if (req.method === 'DELETE') {
       if (!db.deleteImage(imageId, listingId, user.id)) return json(res, 404, { error: 'Image not found.' });
+      afterListingChange(user.id, listingId);
       return json(res, 200, { listing: db.getListing(listingId, user.id) });
     }
     const img = db.getImage(imageId, listingId, user.id);
@@ -485,6 +508,7 @@ function createApp(opts = {}) {
         const { value, errors } = L.validateProfile(await readJson(req));
         if (Object.keys(errors).length) return json(res, 400, { error: Object.values(errors)[0], fields: errors });
         db.updateProfile(u.id, value);
+        afterListingChange(u.id, null);
         u = { ...u, ...value };
       }
       json(res, 200, { user: publicUser(u) });
@@ -493,7 +517,7 @@ function createApp(opts = {}) {
     [['GET', 'POST'], /^\/api\/listings$/, (req, res, u) => listingsRoute(req, res, u, null)],
     [['GET', 'PATCH', 'DELETE'], /^\/api\/listings\/(\d{1,12})$/, (req, res, u, p) => listingsRoute(req, res, u, +p[1])],
     [['POST'], /^\/api\/listings\/(\d{1,12})\/images$/, (req, res, u, p, url) => imagesRoute(req, res, u, +p[1], null, url)],
-    [['GET', 'DELETE'], /^\/api\/listings\/(\d{1,12})\/images\/(\d{1,12})$/, (req, res, u, p, url) => imagesRoute(req, res, u, +p[1], +p[2], url)],
+    [['GET', 'PATCH', 'DELETE'], /^\/api\/listings\/(\d{1,12})\/images\/(\d{1,12})$/, (req, res, u, p, url) => imagesRoute(req, res, u, +p[1], +p[2], url)],
     [['GET', 'POST'], /^\/api\/listings\/(\d{1,12})\/enquiries$/, (req, res, u, p) => enquiriesRoute(req, res, u, +p[1])],
     [['POST'], /^\/api\/listings\/(\d{1,12})\/enquiries\/email$/, (req, res, u, p) => emailEnquiries(req, res, u, +p[1])],
     [['POST'], /^\/api\/listings\/(\d{1,12})\/render$/, (req, res, u, p) => renderRoute(req, res, u, +p[1])],

@@ -11,11 +11,12 @@ const FORMATS = require('../../listing-studio/formats.js');
 
 const fakeRenderer = () => ({
   version: () => 'fake-1', close: async () => {},
-  async render({ d, formats }) {
+  async render({ d, formats, photos }) {
     const out = {};
     for (const f of formats) out[f] = ['cover', 'photo', 'contact'].map((kind, index) => {
       const buffer = Buffer.from(`${f}|${index}|${d.price}|${d.address}`);
-      return { index, kind, width: FORMATS[f].w, height: FORMATS[f].h, mime: 'image/jpeg', buffer, sha256: crypto.createHash('sha256').update(buffer).digest('hex') };
+      const shown = kind === 'cover' ? photos[0] : kind === 'photo' ? photos[index] : null; // like render-core: label AI images
+      return { index, kind, ai_label: !!(shown && shown.ai_generated), width: FORMATS[f].w, height: FORMATS[f].h, mime: 'image/jpeg', buffer, sha256: crypto.createHash('sha256').update(buffer).digest('hex') };
     });
     return out;
   }
@@ -33,18 +34,28 @@ const scripted = (platform, behaviour = () => ({ external_id: `${platform}-ext` 
   async publish(job, ctx) { calls.push(platform); return this.behaviour(job, ctx); }
 });
 
-async function boot(adapters = {}) {
+const PNG = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c4944415408d763f8ffff3f0005fe02fea7d6a4ab0000000049454e44ae426082', 'hex');
+const JPG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(16, 7)]);
+const addPhoto = (ai = false) => call('POST', `/api/listings/${listingId}/images`, { image: 'data:image/png;base64,' + PNG.toString('base64'), thumb: 'data:image/jpeg;base64,' + JPG.toString('base64'), ai_generated: ai });
+async function boot(adapters = {}, extra = {}) {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pub-'));
   clock = Date.UTC(2026, 10, 5, 9, 0);
   calls = [];
   server = createApp({ dbPath: ':memory:', signupLimit: 1000, renderer: fakeRenderer(), mediaDir: path.join(dir, 'media'), outboxDir: path.join(dir, 'outbox'),
-    publishing: { autoStart: false, now: () => clock, adapters, log: () => {} } });
+    publishing: { autoStart: false, now: () => clock, adapters, log: () => {} }, ...extra });
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${server.address().port}`;
   ck = (await fetch(base + '/api/signup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Aoife Brennan', email: 'a@x.ie', password: 'correct horse' }) })).headers.get('set-cookie').split(';')[0];
   listingId = (await call('POST', '/api/listings', { address: '14 Maple Avenue, Stillorgan, Co. Dublin', price: 575000, bedrooms: 4, bathrooms: 3, area_sqm: 152, ber: 'B2' })).body.listing.id;
+  await addPhoto();
+  // creating the listing drafted a "Just Listed" group; these tests make their own
+  for (const g of (await call('GET', `/api/listings/${listingId}/post-groups`)).body.groups) await call('POST', `/api/post-groups/${g.id}/cancel`, {});
 }
-afterEach(async () => { await new Promise(r => server.close(r)); fs.rmSync(dir, { recursive: true, force: true }); });
+afterEach(async () => {
+  if (server && server.listening) await new Promise(r => server.close(r));
+  if (dir) fs.rmSync(dir, { recursive: true, force: true });
+  server = null; dir = null;
+});
 
 const W = () => server.publishing.worker;
 async function drain() { let n = 0; while (await W().tick()) n++; return n; }
@@ -239,4 +250,139 @@ test('cancel stops pending jobs; groups and jobs are private to their owner', as
   assert.equal(await drain(), 0);
   assert.ok((await call('GET', `/api/post-groups/${g.id}`)).body.group.jobs.every(j => j.status === 'cancelled'));
   assert.equal((await call('POST', `/api/listings/${listingId}/post-groups`, {}, null)).status, 401);
+});
+
+/* ---------- guardrails ---------- */
+const { captionFactProblems, AI_NOTE } = require('../src/publish/guardrails');
+const draft = async (body = {}) => (await call('POST', `/api/listings/${listingId}/post-groups`, { scheduled_at: clock + 2 * HOUR, ...body })).body.group;
+
+test('caption facts must match the listing row', () => {
+  const l = { price: 575000, bedrooms: 4, bathrooms: 3, area_sqm: 152, ber: 'B2' };
+  assert.deepEqual(captionFactProblems('instagram', 'Just Listed · €575,000 · 4 bed · 3 bath · 152 m² · BER B2. Viewings Sat 2pm, call 087 555 0142.', l), []);
+  assert.deepEqual(captionFactProblems('instagram', '€575k, 4 bedrooms, 3 bathrooms, 152 sqm, BER rating: B2', l), []);
+  const bad = captionFactProblems('facebook', '€550,000 · 5 bed · 2 baths · 160m2 · BER A1', l);
+  assert.equal(bad.length, 5);
+  assert.match(bad[0], /€550,000.*listing price is €575,000/);
+  assert.match(bad.join(' '), /5 bed.*4 bedrooms/);
+  assert.match(bad.join(' '), /BER A1.*B2/);
+  assert.equal(captionFactProblems('tiktok', '€1.2m', { ...l, price: 1200000 }).length, 0);
+});
+
+test('BER is required: approval is blocked without it, and the block is audited', async () => {
+  await boot();
+  await call('PATCH', `/api/listings/${listingId}`, { ber: '' });
+  const g = await draft();
+  const r = await call('POST', `/api/post-groups/${g.id}/approve`, {});
+  assert.equal(r.status, 422);
+  assert.match(r.body.error, /BER rating is missing/);
+  assert.equal((await call('GET', `/api/post-groups/${g.id}`)).body.group.state, 'awaiting_approval');
+  assert.ok((await call('GET', `/api/post-groups/${g.id}/audit`)).body.audit.some(a => a.action === 'approval_blocked'));
+  await call('PATCH', `/api/listings/${listingId}`, { ber: 'B2' });
+  assert.equal((await call('POST', `/api/post-groups/${g.id}/approve`, {})).status, 200);
+});
+
+test('a caption that contradicts the listing blocks approval', async () => {
+  await boot();
+  const g = await draft({ jobs: { facebook: { caption: 'Stunning 5 bed home, €550,000. BER B2.' } } });
+  const r = await call('POST', `/api/post-groups/${g.id}/approve`, {});
+  assert.equal(r.status, 422);
+  assert.equal(r.body.reasons.length, 2);
+  assert.match(r.body.reasons.join(' '), /Facebook caption says €550,000/);
+});
+
+test('AI images: visible label on the slide, a note in every caption, enforced before publishing', async () => {
+  await boot();
+  await addPhoto(true); // second photo is AI-generated
+  const g = await draft({ jobs: { instagram: { caption: 'Just Listed: 14 Maple Avenue' } } });
+  for (const p of ['facebook', 'tiktok']) assert.ok(job(g, p).caption.endsWith(AI_NOTE), 'default captions carry the note');
+  const r = await call('POST', `/api/post-groups/${g.id}/approve`, {});
+  assert.equal(r.status, 422);
+  assert.match(r.body.error, /Instagram caption must say "Includes AI-generated imagery\."/);
+  await call('PATCH', `/api/post-groups/${g.id}`, { jobs: { instagram: { caption: `Just Listed: 14 Maple Avenue\n${AI_NOTE}` } } });
+  const ok = await call('POST', `/api/post-groups/${g.id}/approve`, {});
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  const set = server.media && (await server.media.prepare(1, listingId, 'instagram', {}));
+  assert.deepEqual(set.slides.map(s => s.ai_label), [false, true, false], 'the AI photo slide is labelled');
+});
+
+test('the approval is revoked when the listing changes; default captions follow the new facts', async () => {
+  await boot();
+  const g = await approvedGroup();
+  await call('PATCH', `/api/listings/${listingId}`, { price: 560000 });
+  const after = (await call('GET', `/api/post-groups/${g.id}`)).body.group;
+  assert.equal(after.state, 'awaiting_approval');
+  assert.ok(after.jobs.every(j => j.status === 'blocked' && /changed after approval/.test(j.error)));
+  clock += 3 * HOUR;
+  assert.equal(await drain(), 0);
+  clock -= 3 * HOUR;
+  const again = await call('POST', `/api/post-groups/${g.id}/approve`, {});
+  assert.equal(again.status, 200, JSON.stringify(again.body));
+  assert.ok(again.body.group.jobs.every(j => j.caption.includes('€560,000')), 'auto captions rewritten');
+  clock += 3 * HOUR;
+  assert.equal(await drain(), 3);
+  const log = (await call('GET', `/api/post-groups/${g.id}/audit`)).body.audit.map(a => a.action);
+  assert.ok(log.includes('approval_revoked'));
+});
+
+test('the worker re-checks before each post: a change that skipped revalidation still blocks', async () => {
+  await boot();
+  const g = await approvedGroup();
+  server.publishing.store.updateGroup(g.id, { snapshot_hash: 'stale' }); // as if the listing changed behind our back
+  clock += 3 * HOUR;
+  await drain();
+  const s = await status(g.id);
+  assert.deepEqual(s, { facebook: 'blocked', instagram: 'blocked', tiktok: 'blocked' });
+  assert.deepEqual(calls, []);
+  const audit = (await call('GET', `/api/post-groups/${g.id}/audit`)).body.audit;
+  assert.ok(audit.some(a => a.action === 'blocked' && /changed after approval/.test(a.details.reasons.join(' '))));
+});
+
+test('live adapters are blocked until the official SEAI BER motif is installed', async () => {
+  const live = p => ({ ...scripted(p), live: true, mode: 'live' });
+  await boot({ instagram: live('instagram'), facebook: live('facebook'), tiktok: scripted('tiktok') });
+  const g = await approvedGroup();
+  clock += 3 * HOUR;
+  await drain();
+  assert.deepEqual(await status(g.id), { facebook: 'blocked', instagram: 'blocked', tiktok: 'published' });
+  assert.match(server.publishing.store.jobById(job(g, 'instagram').id).error, /official SEAI BER motif/);
+  assert.deepEqual(calls, ['tiktok'], 'the dry-run platform is unaffected');
+  await new Promise(r => server.close(r)); fs.rmSync(dir, { recursive: true, force: true });
+
+  await boot({ instagram: live('instagram'), facebook: live('facebook'), tiktok: scripted('tiktok') }, { berAssetsOfficial: true });
+  const g2 = await approvedGroup();
+  clock += 3 * HOUR;
+  await drain();
+  assert.deepEqual(await status(g2.id), { facebook: 'published', instagram: 'published', tiktok: 'published' });
+});
+
+test('listing status events create a draft post group awaiting approval', async () => {
+  await boot();
+  let groups = (await call('GET', `/api/listings/${listingId}/post-groups`)).body.groups;
+  assert.equal(groups.length, 1, 'the new listing drafted a Just Listed group (cancelled by boot)');
+  assert.equal(groups[0].listing_status, 'Just Listed');
+  assert.equal(groups[0].trigger, 'status_change');
+
+  assert.equal((await call('PATCH', `/api/listings/${listingId}`, { status: 'Bargain' })).status, 400);
+  await call('PATCH', `/api/listings/${listingId}`, { status: 'Price Reduced', price: 550000 });
+  groups = (await call('GET', `/api/listings/${listingId}/post-groups`)).body.groups;
+  const pr = groups.find(g => g.listing_status === 'Price Reduced');
+  assert.equal(pr.state, 'awaiting_approval');
+  assert.equal(pr.scheduled_at, null, 'the agent picks the time');
+  assert.ok(pr.jobs.every(j => j.status === 'draft' && j.caption.startsWith('Price Reduced: 14 Maple Avenue') && j.caption.includes('€550,000')));
+  assert.equal((await call('POST', `/api/post-groups/${pr.id}/approve`, {})).status, 400, 'needs a time first');
+
+  await call('PATCH', `/api/listings/${listingId}`, { status: 'Sale Agreed' });
+  groups = (await call('GET', `/api/listings/${listingId}/post-groups`)).body.groups;
+  assert.equal(groups.find(g => g.id === pr.id).state, 'cancelled', 'an unapproved older draft is superseded');
+  const sa = groups.find(g => g.listing_status === 'Sale Agreed');
+  assert.equal(sa.state, 'awaiting_approval');
+  await call('PATCH', `/api/post-groups/${sa.id}`, { scheduled_at: clock + HOUR });
+  assert.equal((await call('POST', `/api/post-groups/${sa.id}/approve`, {})).status, 200);
+  await call('PATCH', `/api/listings/${listingId}`, { status: 'Sold' });
+  groups = (await call('GET', `/api/listings/${listingId}/post-groups`)).body.groups;
+  const old = groups.find(g => g.id === sa.id);
+  assert.equal(old.state, 'awaiting_approval', 'an approved post saying "Sale Agreed" no longer matches the listing: approval revoked, not deleted');
+  assert.ok(old.jobs.every(j => j.status === 'blocked'));
+  assert.ok(groups.some(g => g.listing_status === 'Sold' && g.state === 'awaiting_approval'));
+  assert.equal((await call('GET', `/api/listings/${listingId}`)).body.listing.status, 'Sold');
 });

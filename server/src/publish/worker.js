@@ -23,13 +23,13 @@ function createPublishWorker({ store, adapters, now = Date.now, pollMs = 5000, l
     }
     const group = store.group(job.group_id, job.user_id);
     if (!group || group.state !== 'approved') { store.updateJob(job.id, { status: 'cancelled', error: 'The post group is no longer approved.' }); return; }
-    const verdict = await guard(job, group);
+    const adapter = adapters[job.platform];
+    const verdict = await guard(job, group, adapter);
     if (!verdict.ok) {
       store.updateJob(job.id, { status: 'blocked', error: verdict.reasons.join(' ') });
       audit('blocked', { reasons: verdict.reasons });
       return;
     }
-    const adapter = adapters[job.platform];
     const ctx = {
       media: job.media, caption: job.caption, now, state: { ...job.external_state }, account: await accountFor(job),
       saveState(patch) { ctx.state = { ...ctx.state, ...patch }; store.updateJob(job.id, { external_state: ctx.state }); }

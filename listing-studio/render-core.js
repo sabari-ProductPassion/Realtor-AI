@@ -35,6 +35,22 @@
     if (ir > r) { sh = img.height; sw = sh * r; sx = (img.width - sw) * fx; sy = 0; }
     else { sw = img.width; sh = sw / r; sx = 0; sy = (img.height - sh) * fy; }
     ctx.drawImage(img, sx, sy, sw, sh, x, y, w, h);
+    if (M && M.aiImages && M.aiImages.includes(img)) M.aiDrawn.push({ img, x, y, w, h }); // labelled after the slide is drawn
+  }
+
+  /* Visible "AI-generated image" label on every AI image a slide shows (guardrail; cannot be turned off). */
+  const AI_LABEL = 'AI-generated image';
+  function aiLabel(ctx, rect) {
+    const { px } = F, h = px(46);
+    ctx.save();
+    ctx.font = `700 ${px(24)}px ${MA}`; ctx.textBaseline = 'middle'; ctx.textAlign = 'left'; setSpacing(ctx, 0);
+    const w = ctx.measureText(AI_LABEL).width + px(36);
+    const right = Math.min(rect.x + rect.w, F.R), left = Math.max(rect.x, F.L);
+    const x = Math.max(left, right - w - (right < F.R ? px(16) : 0));
+    const y = Math.min(Math.max(rect.y + rect.h / 2 - h / 2, F.T), F.B - h);
+    ctx.fillStyle = 'rgba(12,18,16,.82)'; rr(ctx, x, y, w, h, h / 2); ctx.fill();
+    ctx.fillStyle = '#ffffff'; ctx.fillText(AI_LABEL, x + px(18), y + h / 2 + 1);
+    ctx.restore();
   }
   function rr(ctx, x, y, w, h, r) {
     r = Math.min(r, w / 2, h / 2);
@@ -473,7 +489,7 @@
   }
 
   /* ---------- slide model + rendering ----------
-     model = { d, photos: [image|null], agentImg, logoImg }   (d: listing fields, brand colours, neighbourhood) */
+     model = { d, photos: [image|null], aiPhotos: [bool] (same order; AI images get a visible label), agentImg, logoImg }   (d: listing fields, brand colours, neighbourhood) */
   const TEMPLATES = [T1, T2, T3, T4, T5];
 
   /* cover + one slide per extra photo + neighbourhood (if any) + contact, within the format's slide limit. */
@@ -490,6 +506,7 @@
 
   function drawSlide(ctx, model, slides, si, tplIdx, fmt) {
     F = makeFrame(fmt); M = model;
+    M.aiImages = (model.photos || []).filter((p, k) => p && model.aiPhotos && model.aiPhotos[k]); M.aiDrawn = [];
     const T = TEMPLATES[tplIdx || 0], d = model.d, s = slides[si], n = slides.length;
     const imgAt = k => model.photos[k] || null;
     ctx.save(); ctx.clearRect(0, 0, F.w, F.h);
@@ -502,7 +519,13 @@
     else if (s.kind === 'neighbourhood') T.neighbourhood(ctx, d, imgAt(0), si + 1, n);
     else T.contact(ctx, d, imgAt(0));
     ctx.restore();
+    const shown = M.aiDrawn; M.aiDrawn = []; M.aiImages = null;
+    const biggest = new Map(); // one label per AI image, on its largest drawn area
+    for (const r of shown) { const b = biggest.get(r.img); if (!b || r.w * r.h > b.w * b.h) biggest.set(r.img, r); }
+    for (const r of biggest.values()) aiLabel(ctx, r);
+    const labelled = shown.length > 0;
     F = null; M = null;
+    return { aiLabel: labelled };
   }
 
   /* ---------- listing → slide data (shared by the studio and the server, so facts are mapped identically) ----------
@@ -542,7 +565,7 @@
   }
 
   const api = {
-    slideData, neighbourhoodRows, DEFAULT_COLOURS,
+    slideData, neighbourhoodRows, DEFAULT_COLOURS, AI_LABEL,
     AR, MA, SE, TEMPLATES, makeFrame, slideList, drawSlide, drawBer,
     cover, rr, circleImg, initialsOf, wrapLines, hexToRgb, rgba, luminance, onColor, facts, setSpacing, fit
   };
