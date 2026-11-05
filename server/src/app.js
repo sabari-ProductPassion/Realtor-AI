@@ -11,6 +11,7 @@ const E = require('./enquiries');
 const crypto = require('node:crypto');
 const { createMailer } = require('./mail');
 const D = require('./digest');
+const { createNeighbourhoodService } = require('./neighbourhood/jobs');
 
 const COOKIE = 'rai_session';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -52,6 +53,9 @@ function createApp(opts = {}) {
   const digestAI = opts.digestAI !== undefined ? opts.digestAI : D.createDigestAI({ apiKey: opts.anthropicKey });
   const aiByUser = A.rateLimiter(opts.digestLimit || 12, 60 * 60 * 1000);
   const digestCache = new Map(); // user id -> { key, ai, at }
+  // Neighbourhood profiles: off unless providers are passed in (server.js builds them from env vars).
+  const nb = opts.neighbourhood ? createNeighbourhoodService({ db, ...opts.neighbourhood }) : null;
+  if (nb && opts.neighbourhood.autoStart !== false) nb.start();
 
   db.purgeExpired();
   const purgeTimer = setInterval(() => db.purgeExpired(), 60 * 60 * 1000);
@@ -201,16 +205,47 @@ function createApp(opts = {}) {
       if (m === 'GET') return json(res, 200, { listings: db.listListings(user.id) });
       const { value, errors } = L.validateListing(await readJson(req), { creating: true });
       if (Object.keys(errors).length) return json(res, 400, { error: Object.values(errors)[0], fields: errors });
-      try { return json(res, 201, { listing: db.createListing(user.id, value) }); }
+      try {
+        const created = db.createListing(user.id, value);
+        if (created.address.trim()) queueNeighbourhood(created.id, user.id);
+        return json(res, 201, { listing: db.getListing(created.id, user.id) });
+      }
       catch (e) { if (e.code === 'DUPLICATE') return json(res, 409, { error: e.message, fields: { property_id: e.message } }); throw e; }
     }
-    if (!db.getListing(listingId, user.id)) return json(res, 404, { error: 'Listing not found.' });
-    if (m === 'GET') return json(res, 200, { listing: db.getListing(listingId, user.id) });
+    const before = db.getListing(listingId, user.id);
+    if (!before) return json(res, 404, { error: 'Listing not found.' });
+    if (m === 'GET') return json(res, 200, { listing: before });
     if (m === 'DELETE') { db.deleteListing(listingId, user.id); return json(res, 200, { ok: true }); }
     const { value, errors } = L.validateListing(await readJson(req));
     if (Object.keys(errors).length) return json(res, 400, { error: Object.values(errors)[0], fields: errors });
-    try { json(res, 200, { listing: db.updateListing(listingId, user.id, value) }); }
+    try {
+      db.updateListing(listingId, user.id, value);
+      // A new or changed address (Eircode is read from it) refreshes the neighbourhood after a short pause.
+      if (value.address !== undefined && value.address.trim() !== before.address.trim()) queueNeighbourhood(listingId, user.id, { clear: true });
+      json(res, 200, { listing: db.getListing(listingId, user.id) });
+    }
     catch (e) { if (e.code === 'DUPLICATE') return json(res, 409, { error: e.message, fields: { property_id: e.message } }); throw e; }
+  }
+
+  /* Queues a neighbourhood refresh. Any problem here is logged, never passed on to the listing request. */
+  function queueNeighbourhood(listingId, userId, o) {
+    if (!nb) return;
+    try { nb.enqueue(listingId, userId, o); } catch (e) { console.error('neighbourhood: could not queue listing', listingId, e.message); }
+  }
+  function neighbourhoodRoute(req, res, user, listingId) {
+    const l = db.getListing(listingId, user.id);
+    if (!l) return json(res, 404, { error: 'Listing not found.' });
+    if (req.method === 'POST') {
+      if (!nb) return json(res, 503, { error: 'Neighbourhood profiles are turned off on this server.' });
+      if (!l.address.trim()) return json(res, 400, { error: 'Add an address (and ideally an Eircode) first.' });
+      nb.enqueue(listingId, user.id, { delayMs: 0, force: true });
+    }
+    const job = nb ? nb.status(listingId) : null;
+    json(res, req.method === 'POST' ? 202 : 200, {
+      enabled: !!nb,
+      job: job ? { status: job.status, attempts: job.attempts, next_attempt_at: job.next_attempt_at, last_error: job.last_error, updated_at: job.updated_at } : null,
+      summary: l.neighbourhood_summary, generated_at: l.neighbourhood_generated_at, data: db.nbGetData(listingId, user.id)
+    });
   }
 
   async function imagesRoute(req, res, user, listingId, imageId, url) {
@@ -374,6 +409,7 @@ function createApp(opts = {}) {
     [['GET', 'DELETE'], /^\/api\/listings\/(\d{1,12})\/images\/(\d{1,12})$/, (req, res, u, p, url) => imagesRoute(req, res, u, +p[1], +p[2], url)],
     [['GET', 'POST'], /^\/api\/listings\/(\d{1,12})\/enquiries$/, (req, res, u, p) => enquiriesRoute(req, res, u, +p[1])],
     [['POST'], /^\/api\/listings\/(\d{1,12})\/enquiries\/email$/, (req, res, u, p) => emailEnquiries(req, res, u, +p[1])],
+    [['GET', 'POST'], /^\/api\/listings\/(\d{1,12})\/neighbourhood$/, (req, res, u, p) => neighbourhoodRoute(req, res, u, +p[1])],
     [['POST', 'DELETE'], /^\/api\/listings\/(\d{1,12})\/enquiry-link$/, (req, res, u, p) => enquiryLinkRoute(req, res, u, +p[1])],
     [['PATCH', 'DELETE'], /^\/api\/enquiries\/(\d{1,12})$/, (req, res, u, p) => enquiryRoute(req, res, u, +p[1])],
     [['POST'], /^\/api\/digest$/, (req, res, u) => digestRoute(req, res, u)],
@@ -456,7 +492,8 @@ function createApp(opts = {}) {
       json(res, status, { error: status === 500 ? 'Something went wrong. Try again.' : err.message }, err.close ? { Connection: 'close' } : {});
     });
   });
-  server.on('close', () => { clearInterval(purgeTimer); db.close(); });
+  server.on('close', () => { clearInterval(purgeTimer); if (nb) nb.stop(); db.close(); });
+  server.neighbourhood = nb; // exposed for tests (tick, recoverAndBackfill)
   return server;
 }
 

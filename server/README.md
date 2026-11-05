@@ -45,6 +45,13 @@ Open http://127.0.0.1:3000. Signed-out visitors are sent to `/login`. After sign
   - The lists show straight away and the AI summary fills in after. The summary is reused while nothing has changed; **Regenerate** forces a new one (max 12 AI calls per agent per hour).
   - Without `ANTHROPIC_API_KEY`, the panel says the AI summary is off and still shows the lists.
   - Only property IDs, addresses, times, counts and buyers' first names are sent to Claude. No emails, phone numbers, surnames, messages or seller details.
+- **Neighbourhood** (property page): built in the background when a listing's address is set or changed (after a 10-second pause), and for every existing listing without one when the server starts.
+  - The address is located with OpenStreetMap Nominatim. An Eircode written in the address is found and tried first, and the match confidence (high/medium/low) is recorded.
+  - Within 2 km it finds **primary and secondary schools** (best-effort split from OpenStreetMap tags and names, with an "Other schools" group when the level isn't recorded) and **grocery stores** (Tesco, Lidl, Aldi, SuperValu, Centra, Dunnes and others, recognised by brand).
+  - Duplicates are merged, **walking distances** come from Valhalla (straight-line if unavailable), and the nearest 5 per category are kept.
+  - Saved on the listing as `neighbourhood_data` (JSON), `neighbourhood_summary` (template text, no AI yet) and `neighbourhood_generated_at`. The page shows the summary, each category with links to OpenStreetMap, and a Regenerate button.
+  - Jobs live in the `neighbourhood_jobs` table and run one at a time. Unchanged addresses are skipped, failures retry after 1, 5 and 30 minutes, a not-found address isn't retried, and listing saves never wait for or fail because of a job.
+  - Places can be up to 2 km away in a straight line, so a few walking distances come out slightly over 2 km.
 - **Calendar** (`/calendar`): posts you schedule in Listing Studio (step 5, **Add to schedule**) are saved to your account and appear here.
   - Month, week and day views, with Today and previous/next buttons. The view you pick is remembered.
   - Each post shows its time, Property ID and address. Posts that are past their time and not marked as posted are flagged in red.
@@ -62,6 +69,11 @@ Open http://127.0.0.1:3000. Signed-out visitors are sent to `/login`. After sign
 | `COOKIE_SECURE` | off | Set `1` in production behind HTTPS so the session cookie is `Secure` |
 | `TRUST_PROXY` | off | Set `1` behind a reverse proxy so rate limits use `X-Forwarded-For` |
 | `ANTHROPIC_API_KEY` | unset | Claude API key ([console.anthropic.com](https://console.anthropic.com)). Turns on the AI summary in the daily digest |
+| `NEIGHBOURHOOD_ENABLED` | on | Set `0` to turn neighbourhood profiles off |
+| `NEIGHBOURHOOD_CONTACT` | unset (warns) | Your email or site URL, sent in the User-Agent. The public OpenStreetMap services ask for this |
+| `NOMINATIM_URL` | `https://nominatim.openstreetmap.org` | Geocoder (address → coordinates) |
+| `OVERPASS_URL` | `https://overpass-api.de/api/interpreter` | Places search |
+| `VALHALLA_URL` | `https://valhalla1.openstreetmap.de` | Walking distances. Set to an empty string to use straight-line distances |
 | `RESEND_API_KEY` | unset | API key from [Resend](https://resend.com). Turns on real email sending |
 | `MAIL_FROM` | unset | Sender address on a domain verified in Resend, e.g. `Harbour & Hill <viewings@harbourhill.ie>` |
 
@@ -106,6 +118,7 @@ npm test
 | `POST /api/listings/:id/enquiries/email` | `{enquiry_ids, subject, body}`. Sends one email per enquiry; returns each result (`sent`/`outbox`/`failed`/`skipped`) |
 | `POST/DELETE /api/listings/:id/enquiry-link` | Create (or return) / turn off the public enquiry link |
 | `GET /api/mail` | Whether email sending is configured |
+| `GET/POST /api/listings/:id/neighbourhood` | Status, data and summary. POST regenerates now (202) |
 | `POST /api/digest` | `{tz, bounds: [today, tomorrow, day after] start times, refresh?, ai?}` → `{facts, tasks, ai: {configured, summary?, error?, cached?}}`. `ai: false` skips the AI call |
 | `GET /api/public/listings/:code` (+ `/photo`), `POST …/enquiries` | Public form data and submission (no login; rate limited to 5 per 10 min per IP; hidden honeypot field) |
 
@@ -119,6 +132,7 @@ All listing and image routes require a session, and they only reach listings tha
 - Rate limits (in memory): 5 failed logins per email and 20 per IP every 15 minutes, and 10 sign-ups per IP per hour.
 - CSRF: POST APIs accept only `application/json` from the same origin.
 - Pages send a strict Content-Security-Policy. Only files on a whitelist are served.
+- Neighbourhood data comes from OpenStreetMap (© OpenStreetMap contributors, ODbL) and the page credits it. Requests identify the app via `NEIGHBOURHOOD_CONTACT`, go one at a time, and space Nominatim calls at least 1.1 s apart, per the public servers' usage policies.
 - The public enquiry page shows only marketing details (never seller info), uses unguessable 16-character codes that can be turned off, and accepts same-origin JSON only.
 - Viewing emails go out one per recipient (no shared To/CC), with the subject's line breaks stripped and Reply-To set to the agent.
 - Uploaded images are checked against their real file signature (JPEG/PNG/WebP only, never SVG), stored in SQLite, and served with a sandboxing CSP.

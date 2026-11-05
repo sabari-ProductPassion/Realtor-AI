@@ -2,6 +2,7 @@
 /* Entry point: node src/server.js (see server/README.md for settings). */
 const path = require('node:path');
 const { createApp } = require('./app');
+const { neighbourhoodFromEnv } = require('./neighbourhood/config');
 
 const port = Number(process.env.PORT) || 3000;
 const host = process.env.HOST || '127.0.0.1';
@@ -11,7 +12,8 @@ const app = createApp({
   trustProxy: process.env.TRUST_PROXY === '1',
   resendKey: process.env.RESEND_API_KEY,
   mailFrom: process.env.MAIL_FROM,
-  anthropicKey: process.env.ANTHROPIC_API_KEY
+  anthropicKey: process.env.ANTHROPIC_API_KEY,
+  neighbourhood: neighbourhoodFromEnv()
 });
 
 app.listen(port, host, () => console.log(`Realtor AI running at http://${host}:${port}`));

@@ -104,6 +104,20 @@ function openDb(dbPath) {
   addCols('listings', [['ber', "TEXT NOT NULL DEFAULT ''"], ['seller_email', "TEXT NOT NULL DEFAULT ''"],
     ['description', "TEXT NOT NULL DEFAULT ''"], ['enquiry_token', 'TEXT']]);
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS listings_enquiry_token ON listings(enquiry_token)');
+  /* Neighbourhood profile (generated, never user-editable) and its job state. */
+  addCols('listings', [['neighbourhood_data', 'TEXT'], ['neighbourhood_summary', 'TEXT'], ['neighbourhood_generated_at', 'INTEGER']]);
+  db.exec(`CREATE TABLE IF NOT EXISTS neighbourhood_jobs (
+      listing_id      INTEGER PRIMARY KEY REFERENCES listings(id) ON DELETE CASCADE,
+      user_id         INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      status          TEXT NOT NULL,            -- pending | running | done | failed | not_found | skipped_no_address
+      force           INTEGER NOT NULL DEFAULT 0,
+      attempts        INTEGER NOT NULL DEFAULT 0,
+      next_attempt_at INTEGER NOT NULL,
+      input_hash      TEXT,
+      last_error      TEXT,
+      updated_at      INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS neighbourhood_jobs_due ON neighbourhood_jobs(status, next_attempt_at);`);
   addCols('scheduled_posts', [['views', 'INTEGER'], ['likes', 'INTEGER'], ['comments', 'INTEGER'], ['saves', 'INTEGER'],
     ['shares', 'INTEGER'], ['stats_updated_at', 'INTEGER']]);
 
@@ -171,6 +185,7 @@ function openDb(dbPath) {
       id: r.id, property_id: r.property_id, address: r.address, bedrooms: r.bedrooms, bathrooms: r.bathrooms,
       area_sqm: r.area_sqm, price: r.price, features, seller_name: r.seller_name, seller_phone: r.seller_phone,
       ber: r.ber, seller_email: r.seller_email, description: r.description, enquiry_token: r.enquiry_token || null,
+      neighbourhood_summary: r.neighbourhood_summary || null, neighbourhood_generated_at: r.neighbourhood_generated_at || null,
       images: imageIds || [], created_at: r.created_at, updated_at: r.updated_at
     };
   }
@@ -300,6 +315,50 @@ function openDb(dbPath) {
       const now = Date.now();
       q.insertEmail.run(userId, listingId, enquiryId, to, subject, body, status, error || null, now);
       if (enquiryId) q.markEmailed.run(now, status, now, enquiryId, userId);
+    },
+
+    /* ---------- neighbourhood ---------- */
+    nbGetJob: listingId => db.prepare('SELECT * FROM neighbourhood_jobs WHERE listing_id = ?').get(listingId) || null,
+    nbGetData(listingId, userId) {
+      const r = db.prepare('SELECT neighbourhood_data AS d FROM listings WHERE id = ? AND user_id = ?').get(listingId, userId);
+      if (!r || !r.d) return null;
+      try { return JSON.parse(r.d); } catch { return null; }
+    },
+    /* Insert or re-queue. A new trigger resets attempts; `force` sticks until the job runs. */
+    nbUpsertJob(listingId, userId, at, force) {
+      db.prepare(`INSERT INTO neighbourhood_jobs (listing_id, user_id, status, force, attempts, next_attempt_at, updated_at)
+                  VALUES (?, ?, 'pending', ?, 0, ?, ?)
+                  ON CONFLICT(listing_id) DO UPDATE SET status = 'pending', force = MAX(force, excluded.force), attempts = 0,
+                    next_attempt_at = excluded.next_attempt_at, last_error = NULL, updated_at = excluded.updated_at`)
+        .run(listingId, userId, force ? 1 : 0, at, Date.now());
+    },
+    /* Atomically take the next due job (single process, but keep it a guarded update anyway). */
+    nbClaimDue(now) {
+      const j = db.prepare(`SELECT * FROM neighbourhood_jobs WHERE status = 'pending' AND next_attempt_at <= ? ORDER BY next_attempt_at LIMIT 1`).get(now);
+      if (!j) return null;
+      const r = db.prepare(`UPDATE neighbourhood_jobs SET status = 'running', force = 0, updated_at = ? WHERE listing_id = ? AND status = 'pending'`).run(now, j.listing_id);
+      return r.changes ? { ...j, force: !!j.force } : null;
+    },
+    nbStillRunning: listingId => !!db.prepare(`SELECT 1 FROM neighbourhood_jobs WHERE listing_id = ? AND status = 'running'`).get(listingId),
+    nbFinish(listingId, status, hash, error) {
+      db.prepare(`UPDATE neighbourhood_jobs SET status = ?, input_hash = ?, last_error = ?, updated_at = ? WHERE listing_id = ? AND status = 'running'`)
+        .run(status, hash, error, Date.now(), listingId);
+    },
+    nbRetry(listingId, attempts, at, error) {
+      db.prepare(`UPDATE neighbourhood_jobs SET status = 'pending', attempts = ?, next_attempt_at = ?, last_error = ?, updated_at = ? WHERE listing_id = ? AND status = 'running'`)
+        .run(attempts, at, error, Date.now(), listingId);
+    },
+    nbDeleteJob: listingId => { db.prepare('DELETE FROM neighbourhood_jobs WHERE listing_id = ?').run(listingId); },
+    nbResetRunning: now => { db.prepare(`UPDATE neighbourhood_jobs SET status = 'pending', next_attempt_at = ? WHERE status = 'running'`).run(now); },
+    nbListingsNeedingProfile: () => db.prepare(`SELECT l.id, l.user_id FROM listings l LEFT JOIN neighbourhood_jobs j ON j.listing_id = l.id
+      WHERE TRIM(l.address) != '' AND l.neighbourhood_generated_at IS NULL AND j.listing_id IS NULL ORDER BY l.id`).all(),
+    /* Saving a profile doesn't touch updated_at: it isn't an edit by the agent. */
+    nbSaveProfile(listingId, userId, data, summary, at) {
+      db.prepare('UPDATE listings SET neighbourhood_data = ?, neighbourhood_summary = ?, neighbourhood_generated_at = ? WHERE id = ? AND user_id = ?')
+        .run(JSON.stringify(data), summary, at, listingId, userId);
+    },
+    nbClearProfile(listingId, userId) {
+      db.prepare('UPDATE listings SET neighbourhood_data = NULL, neighbourhood_summary = NULL, neighbourhood_generated_at = NULL WHERE id = ? AND user_id = ?').run(listingId, userId);
     },
     close: () => db.close()
   };

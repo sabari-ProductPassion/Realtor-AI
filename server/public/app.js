@@ -836,7 +836,7 @@
   };
 
   /* ---------- property page (/listings/:id) ---------- */
-  const pp = { id: null, listing: null, posts: [], enquiries: [], selected: new Set(), filter: 'all', mail: null, editingSeller: false };
+  const pp = { id: null, listing: null, posts: [], enquiries: [], selected: new Set(), filter: 'all', mail: null, editingSeller: false, nb: null, nbTimer: null };
   const SOURCE_LABEL = { enquiry_form: 'Enquiry form', instagram: 'Instagram', website: 'Website', daft: 'Daft.ie', myhome: 'MyHome.ie',
     phone: 'Phone call', walk_in: 'Walk-in', referral: 'Referral', other: 'Other' };
   const STATUS_LABEL = { new: 'New', contacted: 'Contacted', viewing_booked: 'Viewing booked', closed: 'Closed' };
@@ -869,14 +869,15 @@
   }
 
   async function loadProperty(id) {
-    pp.id = id; pp.selected.clear(); pp.filter = 'all'; pp.editingSeller = false;
+    pp.id = id; pp.selected.clear(); pp.filter = 'all'; pp.editingSeller = false; pp.nb = null; clearTimeout(pp.nbTimer);
     $('ppCrumb').textContent = '…';
     $('ppBody').replaceChildren(h('p', { class: 'loading', text: 'Loading property…' }));
     try {
-      const [l, p, e, m] = await Promise.all([api('GET', `/api/listings/${id}`), api('GET', `/api/posts?listing_id=${id}`),
-        api('GET', `/api/listings/${id}/enquiries`), pp.mail ? { configured: pp.mail.configured, from: pp.mail.from } : api('GET', '/api/mail')]);
+      const [l, p, e, m, n] = await Promise.all([api('GET', `/api/listings/${id}`), api('GET', `/api/posts?listing_id=${id}`),
+        api('GET', `/api/listings/${id}/enquiries`), pp.mail ? { configured: pp.mail.configured, from: pp.mail.from } : api('GET', '/api/mail'),
+        api('GET', `/api/listings/${id}/neighbourhood`).catch(() => null)]);
       if (pp.id !== id) return; // navigated away meanwhile
-      pp.listing = l.listing; pp.posts = p.posts; pp.enquiries = e.enquiries; pp.mail = m;
+      pp.listing = l.listing; pp.posts = p.posts; pp.enquiries = e.enquiries; pp.mail = m; pp.nb = n;
       const known = byId(id); if (known) Object.assign(known, l.listing); else listings.push(l.listing);
       renderProperty();
     } catch (err) {
@@ -901,7 +902,7 @@
     const l = cur();
     document.title = `${l.property_id} · Realtor AI`;
     $('ppCrumb').textContent = l.property_id;
-    const main = h('div', { class: 'pp-main' }, headerCard(l), insightsCard(), enquiriesCard());
+    const main = h('div', { class: 'pp-main' }, headerCard(l), neighbourhoodCard(), insightsCard(), enquiriesCard());
     const side = h('aside', { class: 'pp-side', 'aria-label': 'Seller and listing details' }, sellerCard(l), linkCard(l), factsCard(l));
     $('ppBody').replaceChildren(h('div', { id: 'ppGallery' }), h('div', { class: 'pp' }, main, side));
     renderGalleryHero();
@@ -951,6 +952,87 @@
       h('div', { class: 'acts' },
         h('a', { class: 'btn primary', href: studioUrl(l.id) }, svg(ICON_POST), 'Make post'),
         h('a', { class: 'btn', href: '/listings', 'data-nav': true, text: 'Edit in table' })));
+  }
+
+  /* ---------- neighbourhood (generated in the background on the server) ---------- */
+  const NB_ORDER = ['primary_school', 'secondary_school', 'other_school', 'grocery'];
+  function osmLink(id) {
+    const m = /^osm:(node|way|relation)\/(\d+)$/.exec(id || '');
+    return m ? `https://www.openstreetmap.org/${m[1]}/${m[2]}` : null;
+  }
+  function nbDistance(p) {
+    const d = p.distance_m < 1000 ? `${Math.max(10, Math.round(p.distance_m / 10) * 10)} m` : `${(p.distance_m / 1000).toFixed(1)} km`;
+    if (p.distance_type !== 'walking') return `${d} straight line`;
+    return `${d} walk` + (p.walking_time_s ? ` · ${Math.max(1, Math.round(p.walking_time_s / 60))} min` : '');
+  }
+  /* Poll while a job is queued or running, only while this property is on screen. */
+  function nbPoll() {
+    clearTimeout(pp.nbTimer);
+    const st = pp.nb && pp.nb.job && pp.nb.job.status;
+    if (st !== 'pending' && st !== 'running') return;
+    const id = pp.id;
+    pp.nbTimer = setTimeout(async () => {
+      if (pp.id !== id || $('viewProperty').hidden) return;
+      try { pp.nb = await api('GET', `/api/listings/${id}/neighbourhood`); } catch (e) { return; }
+      if (pp.id !== id) return;
+      const old = $('nbCard'); if (old) old.replaceWith(neighbourhoodCard());
+      if (pp.nb.job && pp.nb.job.status === 'done') { const known = byId(id); if (known) known.neighbourhood_summary = pp.nb.summary; }
+    }, 4000);
+  }
+  async function nbRegenerate() {
+    try { pp.nb = await api('POST', `/api/listings/${pp.id}/neighbourhood`, {}); }
+    catch (err) { toast(err.message); return; }
+    const old = $('nbCard'); if (old) old.replaceWith(neighbourhoodCard());
+  }
+
+  function neighbourhoodCard() {
+    const n = pp.nb, l = cur();
+    const card = h('section', { class: 'card', id: 'nbCard', 'aria-labelledby': 'nbH', 'aria-live': 'polite' }, h('h2', { id: 'nbH', text: 'Neighbourhood' }));
+    const regen = label => h('button', { class: 'btn sm', type: 'button', text: label, onclick: nbRegenerate });
+    if (!n || !n.enabled) {
+      card.append(h('p', { class: 'sub', text: 'Neighbourhood profiles are turned off on this server.' }));
+      return card;
+    }
+    const st = n.job ? n.job.status : null, busy = st === 'pending' || st === 'running';
+    if (!l.address.trim()) {
+      card.append(h('p', { class: 'sub', text: 'Add an address to build a neighbourhood profile. Include the Eircode if you have it, for a more precise location.' }));
+      return card;
+    }
+    if (!n.data) {
+      if (busy || !st) card.append(h('p', { class: 'sub' }, h('span', { class: 'nb-spin', 'aria-hidden': 'true' }),
+        n.job && n.job.attempts ? `Building the profile… (retry ${n.job.attempts}${n.job.last_error ? ': ' + n.job.last_error : ''})` : 'Building the neighbourhood profile. This takes a few seconds after the address is saved.'));
+      else if (st === 'not_found') card.append(h('p', { class: 'nb-err', text: n.job.last_error || 'The address could not be found.' }), regen('Try again'));
+      else if (st === 'failed') card.append(h('p', { class: 'nb-err', text: `Couldn't build the profile: ${n.job.last_error || 'unknown error'}. It won't retry on its own.` }), regen('Try again'));
+      else if (st === 'skipped_no_address') card.append(h('p', { class: 'sub', text: 'Add an address to build a neighbourhood profile.' }));
+      nbPoll();
+      return card;
+    }
+    const d = n.data;
+    const walking = d.distance_type === 'walking';
+    card.append(h('p', { class: 'sub', text: `Within ${d.radius_m / 1000} km · ${walking ? 'walking distances' : 'straight-line distances'} · OpenStreetMap` }));
+    const notes = [];
+    if (d.location.confidence === 'low') notes.push(`Approximate location: the address matched "${d.location.matched.split(',').slice(0, 3).join(',')}", not an exact building. Adding the Eircode to the address usually fixes this.`);
+    if (d.warnings.includes('walking_distance_unavailable')) notes.push('Walking distances were unavailable, so these are straight-line distances.');
+    if (busy) notes.push('Updating…');
+    if (st === 'failed' || st === 'not_found') notes.push(`The last refresh didn't work (${n.job.last_error || st}). Showing the previous profile.`);
+    notes.forEach(t => card.append(h('p', { class: 'nb-note', text: t })));
+    // The stored summary starts with an "approximate location" line when relevant; the note above already says it here.
+    card.append(h('div', { class: 'nb-summary' }, (n.summary || '').split('\n').filter(t => t && !(d.location.confidence === 'low' && t.startsWith('Location is approximate'))).map(t => h('p', { text: t }))));
+    card.append(h('div', { class: 'nb-grid' }, NB_ORDER.filter(k => d.categories[k] && (k !== 'other_school' || d.categories[k].places.length)).map(k => {
+      const c = d.categories[k];
+      return h('div', { class: 'nb-cat' }, h('h3', { text: c.label }),
+        c.places.length ? h('ol', {}, c.places.map(p => h('li', {},
+          h('span', { class: 'nm' }, osmLink(p.id) ? h('a', { href: osmLink(p.id), target: '_blank', rel: 'noopener', text: p.name, title: 'Open in OpenStreetMap' }) : p.name,
+            p.brand && p.brand !== 'Other' && !p.name.toLowerCase().includes(p.brand.toLowerCase()) ? h('span', { class: 'src', text: ` · ${p.brand}` }) : null),
+          h('span', { class: 'ds', text: nbDistance(p) }))))
+          : h('p', { class: 'dg-empty', text: `None found within ${d.radius_m / 1000} km.` }));
+    })));
+    card.append(h('div', { class: 'nb-foot' },
+      h('span', {}, `Generated ${fmt(new Date(n.generated_at), { day: 'numeric', month: 'short', year: 'numeric' })} ${timeOf(new Date(n.generated_at))} · Data `,
+        h('a', { href: 'https://www.openstreetmap.org/copyright', target: '_blank', rel: 'noopener', text: '© OpenStreetMap contributors' })),
+      busy ? null : regen('Regenerate')));
+    nbPoll();
+    return card;
   }
 
   /* ---------- insights ---------- */
@@ -1337,6 +1419,7 @@
     if (name !== 'calendar') closePop(false);
     if (name === 'calendar') { renderCal(); loadPosts(); }
     if (name === 'property') loadProperty(+location.pathname.split('/')[2]);
+    if (name !== 'property') clearTimeout(pp.nbTimer);
     if (name === 'listings') { pp.id = null; if ($('loading').hidden) render(); } // before boot finishes, boot renders
   }
   function navigate(href) {
