@@ -27,7 +27,7 @@ test('pipeline: walking distances, nearest 5, dedupe, empty categories, radius f
   const f = fakes({
     places: () => [...groceries, P('grocery', 'Shop 0', 120), P('grocery', 'Far Away', 2600), P('primary_school', 'Scoil Bhríde', 900), P('primary_school', 'Gaelscoil Laighean', 800)],
     // Scoil Bhríde is further by straight line but nearer on foot
-    router: (o, ts) => ts.map(t => ({ distance_m: t.name === 'Scoil Bhríde' ? 950 : Math.round(haversine(o.lat, o.lon, t.lat, t.lon) * 1.4), time_s: 600 }))
+    router: (o, ts) => ts.map(t => { const m = haversine(o.lat, o.lon, t.lat, t.lon); return { distance_m: Math.abs(m - 900) < 1 ? 950 : Math.round(m * 1.4), time_s: 600 }; })
   });
   const { data, summary } = await buildProfile({ address: '14 Maple Avenue', ...f, now: () => 1 });
   const g = data.categories.grocery;
@@ -40,6 +40,22 @@ test('pipeline: walking distances, nearest 5, dedupe, empty categories, radius f
   assert.deepEqual(data.warnings, []);
   assert.match(summary, /No secondary schools were found within 2 km/);
   assert.equal(data.sources[0].attribution, '© OpenStreetMap contributors');
+});
+
+test('pipeline: parks measured to the nearest edge; unnamed playgrounds summarised as a count; empty groups listed', async () => {
+  const park = { category: 'park', name: 'Park', unnamed: true, lat: north(1500), lon: HOME.lon, source: 'openstreetmap', source_id: 'osm:way/50', tags: {},
+    bounds: { minlat: north(400), minlon: HOME.lon - 0.01, maxlat: north(2600), maxlon: HOME.lon + 0.01 } };
+  const f = fakes({ router: null, places: () => [park,
+    P('playground', 'Playground', 300, { unnamed: true }), P('playground', 'Playground', 900, { unnamed: true }), P('playground', 'Playground', 1400, { unnamed: true }),
+    P('cafe', 'Bean There', 250), P('grocery', 'Tesco', 410)] });
+  const { data, summary } = await buildProfile({ address: 'x', ...f });
+  const p = data.categories.park.places[0];
+  assert.equal(p.measured_to, 'edge');
+  assert.ok(Math.abs(p.distance_m - 400) <= 2, `edge is 400 m away, got ${p.distance_m}`);
+  assert.equal(data.categories.playground.count_within_radius, 3);
+  assert.match(summary, /Playgrounds: 3 within 2 km, the nearest 300 m\./);
+  assert.match(summary, /Coffee shops: Bean There \(250 m\)/);
+  assert.match(summary, /None found within 2 km: colleges and universities, restaurants, gyms, community centres\./);
 });
 
 test('pipeline: walking service failure falls back to straight-line distances', async () => {
@@ -210,6 +226,37 @@ test('restart: half-finished jobs resume and existing listings without a profile
   assert.equal(a.nb.recoverAndBackfill(), 0, 'already queued listings are not queued twice');
   assert.equal((await nbOf(a, ck2, 1)).job.status, 'pending', 'running job reset as after a restart');
   await a.close(); fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('startup upgrade: older-version profiles, and OpenStreetMap-school profiles once official lists exist, are rebuilt', async () => {
+  const { openDb } = require('../src/db');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nbv-')), dbPath = path.join(dir, 't.db');
+  const f = fakes(), a = await startApp(f, { dbPath }), ck = await a.signup('v@x.ie');
+  for (const addr of ['14 Maple Avenue', 'Apt 7, The Quays']) await a.call('POST', '/api/listings', ck, { address: addr });
+  T += 10_001; await a.nb.tick(); await a.nb.tick();
+  assert.equal(a.nb.recoverAndBackfill(), 0, 'both up to date');
+  await a.close();
+
+  const d = openDb(dbPath);
+  d.nbSaveProfile(1, 1, { version: 1, categories: {} }, 'old', 1);                 // built by Phase 1
+  assert.deepEqual(d.nbListingsNeedingProfile(require('../src/neighbourhood/index').VERSION).map(l => l.id), [1]);
+  d.replaceSchools('primary_school', [{ roll_number: '1A', name: 'Scoil', lat: 53.29, lon: -6.19 }], 'p.csv', 5);
+  d.close();
+
+  const b = await startApp(fakes(), { dbPath });
+  assert.equal(b.nb.recoverAndBackfill(), 2, 'old version + both now built with OpenStreetMap schools');
+  T += 6_000; await b.nb.tick();
+  const ck2 = (await b.call('POST', '/api/login', null, { email: 'v@x.ie', password: 'correct horse' })).headers.get('set-cookie').split(';')[0];
+  assert.equal((await nbOf(b, ck2, 1)).data.schools_source, 'department_of_education');
+  T += 1000; await b.nb.tick();
+  assert.equal(b.nb.recoverAndBackfill(), 0, 'up to date with the current import');
+  await b.close();
+  const d2 = openDb(dbPath);
+  d2.replaceSchools('primary_school', [{ roll_number: '1A', name: 'Scoil', lat: 53.29, lon: -6.19 }], 'p-2026.csv', 6); // newer list
+  d2.close();
+  const c = await startApp(fakes(), { dbPath });
+  assert.equal(c.nb.recoverAndBackfill(), 2, 're-importing a list rebuilds profiles made from the older one');
+  await c.close(); fs.rmSync(dir, { recursive: true, force: true });
 });
 
 test('only the owner can see or regenerate; turned off returns 503', async () => {

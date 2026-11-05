@@ -2,30 +2,39 @@
 /* Place finder backed by the OpenStreetMap Overpass API (https://wiki.openstreetmap.org/wiki/Overpass_API).
    One combined query per listing. Data © OpenStreetMap contributors, ODbL. */
 const { request } = require('./http');
-const { categorise, groceryBrand } = require('../categories');
+const { categorise, groceryBrand, CATEGORIES } = require('../categories');
 
 function buildQuery(lat, lon, radiusM) {
   const a = `(around:${Math.round(radiusM)},${lat.toFixed(6)},${lon.toFixed(6)})`;
-  return `[out:json][timeout:25];
+  return `[out:json][timeout:40];
 (
-  nwr${a}["amenity"="school"];
+  nwr${a}["amenity"~"^(school|college|university|cafe|restaurant|community_centre|gym)$"];
   nwr${a}["shop"~"^(supermarket|convenience|grocery)$"];
+  nwr${a}["leisure"~"^(fitness_centre|playground|park)$"];
 );
-out center tags;`;
+out tags bb;`;
 }
 
-/* Overpass JSON → [{ category, name, lat, lon, source, source_id, brand?, tags }]. Unnamed places are dropped. */
+/* Overpass JSON → [{ category, name, lat, lon, bounds?, unnamed?, source, source_id, brand?, tags }].
+   Ways and relations come with a bounding box ("bb"); their position is its centre. */
 function parseElements(json) {
   const out = [];
   for (const el of (json && json.elements) || []) {
     const tags = el.tags || {};
-    const lat = el.lat ?? (el.center && el.center.lat), lon = el.lon ?? (el.center && el.center.lon);
+    let lat = el.lat, lon = el.lon, bounds = null;
+    if (el.bounds) {
+      const b = el.bounds;
+      bounds = { minlat: b.minlat, minlon: b.minlon, maxlat: b.maxlat, maxlon: b.maxlon };
+      lat = (b.minlat + b.maxlat) / 2; lon = (b.minlon + b.maxlon) / 2;
+    } else if (el.center) { lat = el.center.lat; lon = el.center.lon; }
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
     const category = categorise(tags);
     if (!category) continue;
-    const name = tags.name || tags['name:en'] || tags.brand;
-    if (!name) continue;
+    let name = tags.name || tags['name:en'] || tags.brand, unnamed = false;
+    if (!name) { if (!CATEGORIES[category].unnamed) continue; name = CATEGORIES[category].unnamed; unnamed = true; }
     const p = { category, name, lat, lon, source: 'openstreetmap', source_id: `osm:${el.type}/${el.id}`, tags };
+    if (bounds) p.bounds = bounds;
+    if (unnamed) p.unnamed = true;
     if (category === 'grocery') p.brand = groceryBrand(tags) || 'Other';
     out.push(p);
   }

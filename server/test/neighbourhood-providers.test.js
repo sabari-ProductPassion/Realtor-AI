@@ -69,29 +69,39 @@ test('nominatim: HTTP errors are marked transient or permanent', async () => {
   await assert.rejects(down.geocode('x'), e => e.transient === true && /could not connect/.test(e.message));
 });
 
-test('overpass: query searches 2 km for schools and grocery shops', () => {
+test('overpass: query searches 2 km for every category and asks for bounding boxes', () => {
   const q = O.buildQuery(53.29, -6.19, 2000);
   assert.match(q, /\[out:json\]/);
   assert.match(q, /around:2000,53\.290000,-6\.190000/);
-  assert.match(q, /"amenity"="school"/);
+  for (const v of ['school', 'college', 'university', 'cafe', 'restaurant', 'community_centre', 'gym']) assert.match(q, new RegExp(`"amenity"~"[^"]*\\b${v}\\b`));
   assert.match(q, /supermarket\|convenience/);
-  assert.match(q, /out center tags;/);
+  assert.match(q, /"leisure"~"\^\(fitness_centre\|playground\|park\)\$"/);
+  assert.match(q, /out tags bb;/);
 });
 
-test('overpass: parses nodes and way centres, categorises, drops unnamed and unknown', () => {
+test('overpass: parses nodes, bounding boxes and centres; unnamed kept only for playgrounds and parks', () => {
   const places = O.parseElements({ elements: [
     { type: 'node', id: 1, lat: 53.29, lon: -6.19, tags: { amenity: 'school', name: 'Scoil Mhuire N.S.' } },
-    { type: 'way', id: 2, center: { lat: 53.291, lon: -6.191 }, tags: { shop: 'supermarket', name: 'Tesco Extra', brand: 'Tesco' } },
-    { type: 'node', id: 3, lat: 53.29, lon: -6.19, tags: { shop: 'convenience' } },                       // unnamed → dropped
+    { type: 'way', id: 2, bounds: { minlat: 53.290, minlon: -6.192, maxlat: 53.292, maxlon: -6.190 }, tags: { shop: 'supermarket', name: 'Tesco Extra', brand: 'Tesco' } },
+    { type: 'node', id: 3, lat: 53.29, lon: -6.19, tags: { shop: 'convenience' } },                       // unnamed shop → dropped
     { type: 'node', id: 4, lat: 53.29, lon: -6.19, tags: { shop: 'convenience', brand: 'Centra' } },      // brand used as name
-    { type: 'node', id: 5, lat: 53.29, lon: -6.19, tags: { amenity: 'cafe', name: 'Bean' } },             // not a phase 1 category
-    { type: 'relation', id: 6, tags: { amenity: 'school', name: 'No position' } }                         // no coordinates → dropped
+    { type: 'node', id: 5, lat: 53.29, lon: -6.19, tags: { amenity: 'cafe', name: 'Bean' } },
+    { type: 'way', id: 6, bounds: { minlat: 53.28, minlon: -6.20, maxlat: 53.30, maxlon: -6.18 }, tags: { leisure: 'park' } },   // unnamed park → kept
+    { type: 'way', id: 7, center: { lat: 53.295, lon: -6.195 }, tags: { leisure: 'playground', name: 'Kilmacud Playground' } },
+    { type: 'node', id: 8, lat: 53.29, lon: -6.19, tags: { amenity: 'bank', name: 'AIB' } },             // not a category
+    { type: 'relation', id: 9, tags: { amenity: 'school', name: 'No position' } }                         // no coordinates → dropped
   ] });
-  assert.deepEqual(places.map(p => [p.source_id, p.category, p.name, p.brand]), [
-    ['osm:node/1', 'primary_school', 'Scoil Mhuire N.S.', undefined],
-    ['osm:way/2', 'grocery', 'Tesco Extra', 'Tesco'],
-    ['osm:node/4', 'grocery', 'Centra', 'Centra']
+  assert.deepEqual(places.map(p => [p.source_id, p.category, p.name, p.brand, !!p.unnamed]), [
+    ['osm:node/1', 'primary_school', 'Scoil Mhuire N.S.', undefined, false],
+    ['osm:way/2', 'grocery', 'Tesco Extra', 'Tesco', false],
+    ['osm:node/4', 'grocery', 'Centra', 'Centra', false],
+    ['osm:node/5', 'cafe', 'Bean', undefined, false],
+    ['osm:way/6', 'park', 'Unnamed park', undefined, true],
+    ['osm:way/7', 'playground', 'Kilmacud Playground', undefined, false]
   ]);
+  const tesco = places[1];
+  assert.ok(Math.abs(tesco.lat - 53.291) < 1e-9 && Math.abs(tesco.lon + 6.191) < 1e-9, 'bounding-box centre');
+  assert.deepEqual(places[4].bounds, { minlat: 53.28, minlon: -6.20, maxlat: 53.30, maxlon: -6.18 });
   assert.deepEqual(O.parseElements({}), []);
 });
 

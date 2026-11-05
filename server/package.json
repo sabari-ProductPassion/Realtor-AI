@@ -8,7 +8,8 @@
   },
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning src/server.js",
-    "test": "node --disable-warning=ExperimentalWarning --test \"test/*.test.js\""
+    "test": "node --disable-warning=ExperimentalWarning --test \"test/*.test.js\"",
+    "import-schools": "node --disable-warning=ExperimentalWarning scripts/import-schools.js"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.4.0"

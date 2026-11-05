@@ -1,34 +1,44 @@
 'use strict';
 /* Neighbourhood pipeline: geocode → find places → distances → dedupe → nearest 5 → JSON + summary.
    Plain code end to end; providers are passed in so they can be swapped or faked. */
-const { haversine, dedupe, nearest } = require('./geo');
-const { CATEGORIES, PHASE1 } = require('./categories');
+const { haversine, dedupe, nearest, nearestInBounds } = require('./geo');
+const { CATEGORIES, ALL } = require('./categories');
 const { templateSummary } = require('./summary-template');
 const { validateSummary } = require('./validate');
 
-const VERSION = 1;
+const VERSION = 2; // bump when the output changes, so unchanged addresses are rebuilt once
 const PRESELECT = 15; // per category, by straight line, before asking for walking distances
 
 class NotFoundError extends Error { constructor(m) { super(m); this.permanent = true; } }
 
-async function buildProfile({ address, geocoder, places, router, radiusM = 2000, limit = 5, now = Date.now }) {
+const SCHOOL_CATS = ['primary_school', 'secondary_school', 'other_school'];
+
+async function buildProfile({ address, geocoder, places, router, schools, radiusM = 2000, limit = 5, now = Date.now }) {
   const location = await geocoder.geocode(address);
   if (!location) throw new NotFoundError('The address could not be found on the map. Add more detail or an Eircode.');
   const warnings = [];
   if (location.confidence === 'low') warnings.push('low_confidence_geocode');
 
-  const found = await places.findNearby({ lat: location.lat, lon: location.lon, radiusM, categories: PHASE1 });
-  const withDist = found
-    .map(p => ({ ...p, straight_m: Math.round(haversine(location.lat, location.lon, p.lat, p.lon)) }))
-    .filter(p => p.straight_m <= radiusM && PHASE1.includes(p.category));
+  let found = await places.findNearby({ lat: location.lat, lon: location.lon, radiusM, categories: ALL });
+  // Official school lists, when imported, replace OpenStreetMap's best-effort schools.
+  let officialSchools = false;
+  if (schools && schools.available()) {
+    found = found.filter(p => !SCHOOL_CATS.includes(p.category)).concat(await schools.findNearby({ lat: location.lat, lon: location.lon, radiusM }));
+    officialSchools = true;
+  }
+  // Areas (parks, playgrounds) are measured to the nearest edge of their outline; everything else to its position.
+  const withDist = found.map(p => {
+    const target = CATEGORIES[p.category] && CATEGORIES[p.category].area && p.bounds ? nearestInBounds(location.lat, location.lon, p.bounds) : { lat: p.lat, lon: p.lon };
+    return { ...p, target, straight_m: Math.round(haversine(location.lat, location.lon, target.lat, target.lon)) };
+  }).filter(p => p.straight_m <= radiusM && ALL.includes(p.category));
   const unique = dedupe(withDist);
 
   // Walking distances for the closest candidates in each category.
-  const candidates = PHASE1.flatMap(k => nearest(unique.filter(p => p.category === k), PRESELECT, 'straight_m'));
+  const candidates = ALL.flatMap(k => nearest(unique.filter(p => p.category === k), PRESELECT, 'straight_m'));
   let walkingOk = false;
   if (router && candidates.length) {
     try {
-      const res = await router.walking(location, candidates);
+      const res = await router.walking(location, candidates.map(p => p.target));
       candidates.forEach((p, i) => { if (res[i]) { p.walking_m = res[i].distance_m; p.walking_time_s = res[i].time_s; } });
       walkingOk = res.some(Boolean);
       if (!walkingOk) warnings.push('walking_distance_unavailable');
@@ -38,18 +48,21 @@ async function buildProfile({ address, geocoder, places, router, radiusM = 2000,
   }
 
   const categories = {};
-  for (const key of PHASE1) {
+  for (const key of ALL) {
     const mine = candidates.filter(p => p.category === key).map(p => {
       const walking = p.walking_m != null;
       return {
         id: p.source_id, name: p.name, ...(p.brand ? { brand: p.brand } : {}),
         distance_m: walking ? p.walking_m : p.straight_m, distance_type: walking ? 'walking' : 'straight_line',
         ...(walking && p.walking_time_s != null ? { walking_time_s: p.walking_time_s } : {}),
-        straight_m: p.straight_m, lat: p.lat, lon: p.lon, source: p.source
+        straight_m: p.straight_m, lat: p.lat, lon: p.lon, source: p.source,
+        ...(p.unnamed ? { unnamed: true } : {}), ...(CATEGORIES[key].area && p.bounds ? { measured_to: 'edge' } : {}),
+        ...(p.details ? { details: p.details } : {})
       };
     });
     const top = nearest(mine, limit);
-    categories[key] = { label: CATEGORIES[key].label, status: top.length ? 'ok' : 'empty', places: top };
+    categories[key] = { label: CATEGORIES[key].label, group: CATEGORIES[key].group, status: top.length ? 'ok' : 'empty', places: top,
+      count_within_radius: unique.filter(p => p.category === key).length };
   }
 
   const data = {
@@ -59,7 +72,10 @@ async function buildProfile({ address, geocoder, places, router, radiusM = 2000,
     radius_m: radiusM,
     distance_type: walkingOk ? 'walking' : 'straight_line',
     categories,
-    sources: [{ name: 'OpenStreetMap', attribution: '© OpenStreetMap contributors', licence: 'ODbL', fetched_at: now() }],
+    sources: [{ name: 'OpenStreetMap', attribution: '© OpenStreetMap contributors', licence: 'ODbL', fetched_at: now() },
+      ...(officialSchools ? [schools.sourceInfo()] : [])],
+    schools_source: officialSchools ? 'department_of_education' : 'openstreetmap',
+    ...(officialSchools ? { schools_version: schools.version() } : {}),
     warnings
   };
   const summary = templateSummary(data);

@@ -7,11 +7,11 @@ const { buildProfile, VERSION } = require('./index');
 
 const BACKOFF_MS = [60e3, 5 * 60e3, 30 * 60e3];
 
-function createNeighbourhoodService({ db, geocoder, places, router, debounceMs = 10000, pollMs = 1000,
+function createNeighbourhoodService({ db, geocoder, places, router, schools, debounceMs = 10000, pollMs = 1000,
   now = Date.now, backoff = BACKOFF_MS, log = console.error } = {}) {
   let busy = false, timer = null;
-  const providerKey = [geocoder && geocoder.name, places && places.name, router ? router.name : 'no-router'].join('+');
-  const hashFor = address => crypto.createHash('sha256').update(JSON.stringify([VERSION, providerKey, String(address || '').trim().toLowerCase()])).digest('hex');
+  const providerKey = () => [geocoder && geocoder.name, places && places.name, router ? router.name : 'no-router', schools && schools.available() ? schools.version() : 'osm-schools'].join('+');
+  const hashFor = address => crypto.createHash('sha256').update(JSON.stringify([VERSION, providerKey(), String(address || '').trim().toLowerCase()])).digest('hex');
 
   /* Queue (or re-queue) a listing. Re-triggering during the pause just moves the start time (debounce). */
   function enqueue(listingId, userId, { delayMs = debounceMs, force = false, clear = false } = {}) {
@@ -28,7 +28,7 @@ function createNeighbourhoodService({ db, geocoder, places, router, debounceMs =
     if (!job.force && job.input_hash === hash && listing.neighbourhood_generated_at) { db.nbFinish(job.listing_id, 'done', hash, null); return; } // already up to date
 
     try {
-      const { data, summary } = await buildProfile({ address, geocoder, places, router, now });
+      const { data, summary } = await buildProfile({ address, geocoder, places, router, schools, now });
       const current = db.getListing(job.listing_id, job.user_id);
       if (!current || hashFor(current.address) !== hash) return; // address changed mid-run; the newer job will handle it
       if (!db.nbStillRunning(job.listing_id)) return; // re-queued mid-run
@@ -55,17 +55,18 @@ function createNeighbourhoodService({ db, geocoder, places, router, debounceMs =
     return true;
   }
 
-  /* After a restart: re-queue jobs that were mid-run, and queue every listing that has an address but no profile yet. */
+  /* After a restart: re-queue jobs that were mid-run, and queue every listing with an address whose profile is missing
+     or was built by an older pipeline version. */
   function recoverAndBackfill() {
     db.nbResetRunning(now());
     let n = 0;
-    for (const l of db.nbListingsNeedingProfile()) { db.nbUpsertJob(l.id, l.user_id, now() + 5000 + n * 100, false); n++; }
+    for (const l of db.nbListingsNeedingProfile(VERSION, schools && schools.available() ? schools.version() : null)) { db.nbUpsertJob(l.id, l.user_id, now() + 5000 + n * 100, true); n++; }
     return n;
   }
 
   function start() {
     const queued = recoverAndBackfill();
-    if (queued) log(`neighbourhood: queued ${queued} listing(s) without a profile`);
+    if (queued) log(`neighbourhood: queued ${queued} listing(s) for a new or updated profile`);
     timer = setInterval(() => { tick().catch(() => {}); }, pollMs);
     timer.unref();
   }

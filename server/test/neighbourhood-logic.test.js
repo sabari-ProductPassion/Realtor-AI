@@ -89,7 +89,17 @@ test('school level: tags first, then names; secondary patterns win', () => {
 test('categorise and grocery brands', () => {
   assert.equal(C.categorise({ amenity: 'school', name: 'Scoil Bhríde' }), 'primary_school');
   assert.equal(C.categorise({ shop: 'convenience', name: 'Centra' }), 'grocery');
-  assert.equal(C.categorise({ amenity: 'cafe' }), null);
+  assert.equal(C.categorise({ amenity: 'cafe' }), 'cafe');
+  assert.equal(C.categorise({ amenity: 'restaurant' }), 'restaurant');
+  assert.equal(C.categorise({ amenity: 'university' }), 'college');
+  assert.equal(C.categorise({ amenity: 'college' }), 'college');
+  assert.equal(C.categorise({ leisure: 'fitness_centre' }), 'gym');
+  assert.equal(C.categorise({ amenity: 'gym' }), 'gym');
+  assert.equal(C.categorise({ leisure: 'playground' }), 'playground');
+  assert.equal(C.categorise({ leisure: 'park' }), 'park');
+  assert.equal(C.categorise({ amenity: 'community_centre' }), 'community_centre');
+  assert.equal(C.categorise({ amenity: 'bank' }), null);
+  assert.equal(C.categorise({ amenity: 'fast_food' }), null, 'fast food is not counted as a restaurant');
   assert.equal(C.groceryBrand({ name: 'Tesco Express' }), 'Tesco');
   assert.equal(C.groceryBrand({ brand: 'Dunnes' }), 'Dunnes Stores');
   assert.equal(C.groceryBrand({ name: 'EUROSPAR Stillorgan' }), 'Eurospar');

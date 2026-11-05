@@ -117,7 +117,20 @@ function openDb(dbPath) {
       last_error      TEXT,
       updated_at      INTEGER NOT NULL
     );
-    CREATE INDEX IF NOT EXISTS neighbourhood_jobs_due ON neighbourhood_jobs(status, next_attempt_at);`);
+    CREATE INDEX IF NOT EXISTS neighbourhood_jobs_due ON neighbourhood_jobs(status, next_attempt_at);
+    CREATE TABLE IF NOT EXISTS schools (
+      roll_number TEXT PRIMARY KEY,
+      level       TEXT NOT NULL,     -- primary_school | secondary_school
+      name        TEXT NOT NULL,
+      address     TEXT NOT NULL DEFAULT '',
+      eircode     TEXT NOT NULL DEFAULT '',
+      lat         REAL NOT NULL,
+      lon         REAL NOT NULL,
+      details     TEXT NOT NULL DEFAULT '{}',
+      source_file TEXT NOT NULL DEFAULT '',
+      imported_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS schools_pos ON schools(lat, lon);`);
   addCols('scheduled_posts', [['views', 'INTEGER'], ['likes', 'INTEGER'], ['comments', 'INTEGER'], ['saves', 'INTEGER'],
     ['shares', 'INTEGER'], ['stats_updated_at', 'INTEGER']]);
 
@@ -350,8 +363,32 @@ function openDb(dbPath) {
     },
     nbDeleteJob: listingId => { db.prepare('DELETE FROM neighbourhood_jobs WHERE listing_id = ?').run(listingId); },
     nbResetRunning: now => { db.prepare(`UPDATE neighbourhood_jobs SET status = 'pending', next_attempt_at = ? WHERE status = 'running'`).run(now); },
-    nbListingsNeedingProfile: () => db.prepare(`SELECT l.id, l.user_id FROM listings l LEFT JOIN neighbourhood_jobs j ON j.listing_id = l.id
-      WHERE TRIM(l.address) != '' AND l.neighbourhood_generated_at IS NULL AND j.listing_id IS NULL ORDER BY l.id`).all(),
+    /* Listings with an address and either no profile, or one built by an older pipeline version, that
+       aren't already queued or running. */
+    /* schoolsVersion: the current official school import, or null when none is loaded. Profiles built from
+       OpenStreetMap schools or an older import are rebuilt. */
+    nbListingsNeedingProfile: (version = 0, schoolsVersion = null) => db.prepare(`SELECT l.id, l.user_id FROM listings l LEFT JOIN neighbourhood_jobs j ON j.listing_id = l.id
+      WHERE TRIM(l.address) != ''
+        AND (l.neighbourhood_generated_at IS NULL OR COALESCE(json_extract(l.neighbourhood_data, '$.version'), 0) < ?
+             OR (? IS NOT NULL AND COALESCE(json_extract(l.neighbourhood_data, '$.schools_version'), '') != ?))
+        AND (j.listing_id IS NULL OR j.status NOT IN ('pending', 'running'))
+      ORDER BY l.id`).all(version, schoolsVersion, schoolsVersion),
+
+    /* ---------- official school lists (shared reference data, not per agent) ---------- */
+    schoolsCount: () => db.prepare('SELECT COUNT(*) AS n FROM schools').get().n,
+    schoolsMeta: () => db.prepare('SELECT level, COUNT(*) AS n, MAX(imported_at) AS imported_at, MAX(source_file) AS source_file FROM schools GROUP BY level').all(),
+    schoolsInBox: (minLat, maxLat, minLon, maxLon) => db.prepare('SELECT * FROM schools WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?').all(minLat, maxLat, minLon, maxLon),
+    /* Replaces every school of one level in a single transaction. */
+    replaceSchools(level, rows, sourceFile, at) {
+      db.exec('BEGIN');
+      try {
+        db.prepare('DELETE FROM schools WHERE level = ?').run(level);
+        const ins = db.prepare(`INSERT OR REPLACE INTO schools (roll_number, level, name, address, eircode, lat, lon, details, source_file, imported_at)
+                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+        for (const r of rows) ins.run(r.roll_number, level, r.name, r.address || '', r.eircode || '', r.lat, r.lon, JSON.stringify(r.details || {}), sourceFile, at);
+        db.exec('COMMIT');
+      } catch (e) { db.exec('ROLLBACK'); throw e; }
+    },
     /* Saving a profile doesn't touch updated_at: it isn't an edit by the agent. */
     nbSaveProfile(listingId, userId, data, summary, at) {
       db.prepare('UPDATE listings SET neighbourhood_data = ?, neighbourhood_summary = ?, neighbourhood_generated_at = ? WHERE id = ? AND user_id = ?')

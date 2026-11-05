@@ -955,15 +955,16 @@
   }
 
   /* ---------- neighbourhood (generated in the background on the server) ---------- */
-  const NB_ORDER = ['primary_school', 'secondary_school', 'other_school', 'grocery'];
+  const NB_ORDER = ['primary_school', 'secondary_school', 'other_school', 'college', 'grocery', 'cafe', 'restaurant', 'gym', 'playground', 'park', 'community_centre'];
   function osmLink(id) {
     const m = /^osm:(node|way|relation)\/(\d+)$/.exec(id || '');
     return m ? `https://www.openstreetmap.org/${m[1]}/${m[2]}` : null;
   }
   function nbDistance(p) {
     const d = p.distance_m < 1000 ? `${Math.max(10, Math.round(p.distance_m / 10) * 10)} m` : `${(p.distance_m / 1000).toFixed(1)} km`;
-    if (p.distance_type !== 'walking') return `${d} straight line`;
-    return `${d} walk` + (p.walking_time_s ? ` · ${Math.max(1, Math.round(p.walking_time_s / 60))} min` : '');
+    const edge = p.measured_to === 'edge' ? ' to the edge' : '';
+    if (p.distance_type !== 'walking') return `${d} straight line${edge}`;
+    return `${d} walk${edge}` + (p.walking_time_s ? ` · ${Math.max(1, Math.round(p.walking_time_s / 60))} min` : '');
   }
   /* Poll while a job is queued or running, only while this property is on screen. */
   function nbPoll() {
@@ -1009,7 +1010,8 @@
     }
     const d = n.data;
     const walking = d.distance_type === 'walking';
-    card.append(h('p', { class: 'sub', text: `Within ${d.radius_m / 1000} km · ${walking ? 'walking distances' : 'straight-line distances'} · OpenStreetMap` }));
+    card.append(h('p', { class: 'sub', text: `Within ${d.radius_m / 1000} km · ${walking ? 'walking distances' : 'straight-line distances'} · OpenStreetMap` +
+      (d.schools_source === 'department_of_education' ? ' · schools from the Department of Education' : ' · school levels are best-effort') }));
     const notes = [];
     if (d.location.confidence === 'low') notes.push(`Approximate location: the address matched "${d.location.matched.split(',').slice(0, 3).join(',')}", not an exact building. Adding the Eircode to the address usually fixes this.`);
     if (d.warnings.includes('walking_distance_unavailable')) notes.push('Walking distances were unavailable, so these are straight-line distances.');
@@ -1018,15 +1020,25 @@
     notes.forEach(t => card.append(h('p', { class: 'nb-note', text: t })));
     // The stored summary starts with an "approximate location" line when relevant; the note above already says it here.
     card.append(h('div', { class: 'nb-summary' }, (n.summary || '').split('\n').filter(t => t && !(d.location.confidence === 'low' && t.startsWith('Location is approximate'))).map(t => h('p', { text: t }))));
-    card.append(h('div', { class: 'nb-grid' }, NB_ORDER.filter(k => d.categories[k] && (k !== 'other_school' || d.categories[k].places.length)).map(k => {
-      const c = d.categories[k];
-      return h('div', { class: 'nb-cat' }, h('h3', { text: c.label }),
-        c.places.length ? h('ol', {}, c.places.map(p => h('li', {},
-          h('span', { class: 'nm' }, osmLink(p.id) ? h('a', { href: osmLink(p.id), target: '_blank', rel: 'noopener', text: p.name, title: 'Open in OpenStreetMap' }) : p.name,
-            p.brand && p.brand !== 'Other' && !p.name.toLowerCase().includes(p.brand.toLowerCase()) ? h('span', { class: 'src', text: ` · ${p.brand}` }) : null),
-          h('span', { class: 'ds', text: nbDistance(p) }))))
-          : h('p', { class: 'dg-empty', text: `None found within ${d.radius_m / 1000} km.` }));
-    })));
+    const shown = NB_ORDER.filter(k => d.categories[k] && (k !== 'other_school' || d.categories[k].places.length));
+    const groups = [...new Set(shown.map(k => d.categories[k].group || 'Nearby'))];
+    const extra = p => {
+      const bits = [];
+      if (p.details) { if (p.details.ethos) bits.push(p.details.ethos); if (p.details.gender) bits.push(p.details.gender); if (p.details.enrolment != null) bits.push(`${p.details.enrolment} pupils`); }
+      if (p.brand && p.brand !== 'Other' && !p.name.toLowerCase().includes(p.brand.toLowerCase())) bits.push(p.brand);
+      return bits.length ? h('span', { class: 'src', text: ` · ${bits.join(' · ')}` }) : null;
+    };
+    for (const g of groups) {
+      card.append(h('h3', { class: 'nb-group', text: g }), h('div', { class: 'nb-grid' }, shown.filter(k => (d.categories[k].group || 'Nearby') === g).map(k => {
+        const c = d.categories[k];
+        const count = c.count_within_radius > c.places.length ? h('span', { class: 'src', text: ` · ${c.count_within_radius} within ${d.radius_m / 1000} km` }) : null;
+        return h('div', { class: 'nb-cat' }, h('h4', {}, c.label, count),
+          c.places.length ? h('ol', {}, c.places.map(p => h('li', {},
+            h('span', { class: 'nm' }, osmLink(p.id) ? h('a', { href: osmLink(p.id), target: '_blank', rel: 'noopener', text: p.name, title: 'Open in OpenStreetMap' }) : p.name, extra(p)),
+            h('span', { class: 'ds', text: nbDistance(p) }))))
+            : h('p', { class: 'dg-empty', text: `None found within ${d.radius_m / 1000} km.` }));
+      })));
+    }
     card.append(h('div', { class: 'nb-foot' },
       h('span', {}, `Generated ${fmt(new Date(n.generated_at), { day: 'numeric', month: 'short', year: 'numeric' })} ${timeOf(new Date(n.generated_at))} · Data `,
         h('a', { href: 'https://www.openstreetmap.org/copyright', target: '_blank', rel: 'noopener', text: '© OpenStreetMap contributors' })),

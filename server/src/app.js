@@ -12,6 +12,7 @@ const crypto = require('node:crypto');
 const { createMailer } = require('./mail');
 const D = require('./digest');
 const { createNeighbourhoodService } = require('./neighbourhood/jobs');
+const { createDoeSchools } = require('./neighbourhood/providers/doe-schools');
 
 const COOKIE = 'rai_session';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -54,7 +55,8 @@ function createApp(opts = {}) {
   const aiByUser = A.rateLimiter(opts.digestLimit || 12, 60 * 60 * 1000);
   const digestCache = new Map(); // user id -> { key, ai, at }
   // Neighbourhood profiles: off unless providers are passed in (server.js builds them from env vars).
-  const nb = opts.neighbourhood ? createNeighbourhoodService({ db, ...opts.neighbourhood }) : null;
+  const nb = opts.neighbourhood ? createNeighbourhoodService({ db,
+    schools: opts.neighbourhood.schools !== undefined ? opts.neighbourhood.schools : createDoeSchools({ db }), ...opts.neighbourhood }) : null;
   if (nb && opts.neighbourhood.autoStart !== false) nb.start();
 
   db.purgeExpired();
