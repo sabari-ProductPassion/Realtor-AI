@@ -67,6 +67,7 @@ npm run import-schools -- --level primary primary.csv --level post-primary post-
 
 - Columns are matched by name, not position, and title rows above the table are skipped. It needs a roll number, a school name, and coordinates, either latitude/longitude or ITM easting/northing (converted automatically). Address, county and Eircode are kept when present. Nothing else is stored (no ethos, gender, DEIS or pupil numbers).
 - If a needed column is missing, the import stops and prints the headers it found. A file with Eircodes but no coordinates can't be imported without a geocoder that resolves Eircodes.
+- Each level switches to official data on its own. The 2025/26 post-primary list has `School Latitude`/`School Longitude` and imports directly; the 2025/26 primary list has only Eircodes, so primary schools stay on OpenStreetMap for now. OpenStreetMap schools that match an official school by name are dropped as duplicates.
 - Special schools are skipped (by the type column, or by name); `--include-special` keeps them. `--dry-run` checks a file without writing. Each `--level` replaces that level's schools.
 - Restart the server afterwards: profiles are rebuilt with the official lists, and again whenever a newer list is imported. The page doesn't show a separate credit for the school lists.
 - **Calendar** (`/calendar`): posts you schedule in Listing Studio (step 5, **Add to schedule**) are saved to your account and appear here.

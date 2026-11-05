@@ -247,7 +247,7 @@ test('startup upgrade: older-version profiles, and OpenStreetMap-school profiles
   assert.equal(b.nb.recoverAndBackfill(), 2, 'old version + both now built with OpenStreetMap schools');
   T += 6_000; await b.nb.tick();
   const ck2 = (await b.call('POST', '/api/login', null, { email: 'v@x.ie', password: 'correct horse' })).headers.get('set-cookie').split(';')[0];
-  assert.equal((await nbOf(b, ck2, 1)).data.schools_source, 'department_of_education');
+  assert.equal((await nbOf(b, ck2, 1)).data.schools_source, 'mixed', 'only the primary list was imported here');
   T += 1000; await b.nb.tick();
   assert.equal(b.nb.recoverAndBackfill(), 0, 'up to date with the current import');
   await b.close();

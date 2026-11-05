@@ -29,11 +29,11 @@ const ALIASES = {
   name: ['officialschoolname', 'schoolname', 'officialname', 'name'],
   county: ['county', 'countydescription'],
   eircode: ['eircode', 'eircodes', 'postcode'],
-  lat: ['latitude', 'lat', 'ylatitude', 'wgs84latitude'],
-  lon: ['longitude', 'long', 'lon', 'lng', 'xlongitude', 'wgs84longitude'],
+  lat: ['latitude', 'lat', 'ylatitude', 'wgs84latitude', 'schoollatitude'],
+  lon: ['longitude', 'long', 'lon', 'lng', 'xlongitude', 'wgs84longitude', 'schoollongitude'],
   east: ['easting', 'itmeasting', 'xitm', 'itmx', 'x', 'eastingitm'],
   north: ['northing', 'itmnorthing', 'yitm', 'itmy', 'y', 'northingitm'],
-  type: ['schooltype', 'type', 'schooltypedescription'] // only used to skip special schools; not stored
+  type: ['schooltype', 'type', 'schooltypedescription', 'postprimaryschooltype', 'primaryschooltype'] // only used to skip special schools; not stored
 };
 
 /* Finds the header row (the first row with a roll-number column, so title rows above the table are skipped)

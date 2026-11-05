@@ -1011,7 +1011,7 @@
     const d = n.data;
     const walking = d.distance_type === 'walking';
     card.append(h('p', { class: 'sub', text: `Within ${d.radius_m / 1000} km · ${walking ? 'walking distances' : 'straight-line distances'} · OpenStreetMap` +
-      (d.schools_source === 'department_of_education' ? '' : ' · school levels are best-effort') }));
+      (d.schools_source === 'department_of_education' ? '' : d.schools_source === 'mixed' ? ' · some school levels are best-effort' : ' · school levels are best-effort') }));
     const notes = [];
     if (d.location.confidence === 'low') notes.push(`Approximate location: the address matched "${d.location.matched.split(',').slice(0, 3).join(',')}", not an exact building. Adding the Eircode to the address usually fixes this.`);
     if (d.warnings.includes('walking_distance_unavailable')) notes.push('Walking distances were unavailable, so these are straight-line distances.');

@@ -108,3 +108,42 @@ test('profiles use official schools when imported, and record the source', async
   assert.equal(data.categories.grocery.places[0].name, 'Tesco');
   db.close(); fs.rmSync(dir, { recursive: true, force: true });
 });
+
+/* Header rows copied from the Department of Education files (2025/26 lists). */
+const REAL_PRIMARY = '"Academic Year (Enrolment)","Roll Number","Official Name","Address (Line 1)","Address (Line 2)","County Description","Eircode","Local Authority Description","DEIS","Ethos","Count 0-9","Count 10-19","Count 20-24","Count 25-29","Count 30-34","Count 35-39","Enrolment per Return","Count Class"';
+const REAL_POST = '"Academic Year","Roll Number","Official School Name","Address 1","Address 2","Address 3","Address 4","Eircode","School Latitude","School Longitude","School Planning area","County","Local Authority","Principal Name","Email","Phone","Ethos","Patron","Post Primary School Type","Irish Classification - Post Primary","School Gender - Post Primary","Pupil Attendance Type","Fee Paying School (Y/N)","Island Location (Y/N)","Gaeltacht Area Location (Y/N)","DEIS (Y/N)","FEMALE","MALE","Total 2025-2026"';
+
+test('real post-primary layout: School Latitude/Longitude recognised; only name and location kept', () => {
+  const rows = S.parseCsv(REAL_POST + '\n2025/2026,60000A,Coláiste Eoin,Booterstown Avenue,Blackrock,,,A94 XY12,53.3051,-6.1934,Dublin,Dublin,Dún Laoghaire-Rathdown,Jane Doe,office@example.ie,01 555 0000,Catholic,Patron,Secondary,All subjects through English,Boys,Day,N,N,N,N,0,580,580\n');
+  const m = S.mapColumns(rows);
+  assert.equal(m.coords, 'latlon');
+  const { schools } = S.toSchools(rows, m);
+  assert.deepEqual(schools, [{ roll_number: '60000A', name: 'Coláiste Eoin', address: 'Booterstown Avenue, Blackrock, Dublin', eircode: 'A94 XY12', lat: 53.3051, lon: -6.1934 }]);
+});
+
+test('real primary layout: no coordinates, so the import stops and says why', () => {
+  const rows = S.parseCsv(REAL_PRIMARY + '\n2025/2026,19999A,Scoil Mhuire,Main St,Stillorgan,Dublin,A94 AB12,Dún Laoghaire-Rathdown,N,Catholic,1,2,3,4,5,6,412,14\n');
+  assert.throws(() => S.mapColumns(rows), /Missing coordinates[\s\S]*Official Name[\s\S]*has Eircodes but no coordinates/);
+});
+
+test('only post-primary imported: official secondary schools, OpenStreetMap primary kept, duplicates removed', async () => {
+  const dir = tmp(), db = openDb(path.join(dir, 't.db'));
+  const home = { lat: 53.29, lon: -6.19 }, north = m => home.lat + m / 111195;
+  db.replaceSchools('secondary_school', [{ roll_number: '60000A', name: 'Coláiste Eoin', lat: north(1200), lon: home.lon }], 'pp.csv', 1);
+  const schools = createDoeSchools({ db });
+  assert.deepEqual(schools.levels(), ['secondary_school']);
+  const geocoder = { name: 'g', geocode: async () => ({ ...home, confidence: 'high', matched: 'x', source: 'fake', query: 'address' }) };
+  const osm = (category, name, m, id) => ({ category, name, lat: north(m), lon: home.lon, source: 'openstreetmap', source_id: 'osm:node/' + id, tags: {} });
+  const places = { name: 'p', findNearby: async () => [
+    osm('primary_school', 'Scoil Mhuire N.S.', 400, 1),        // kept: no official primary list
+    osm('secondary_school', 'Some Guess College', 700, 2),     // dropped: secondary is official now
+    osm('other_school', 'Colaiste Eoin', 1210, 3),             // dropped: same school as the official one
+    osm('other_school', 'Montessori Centre', 900, 4)           // kept: unknown level, not in the official list
+  ] };
+  const { data } = await buildProfile({ address: 'x', geocoder, places, router: null, schools });
+  assert.deepEqual(data.categories.primary_school.places.map(p => p.name), ['Scoil Mhuire N.S.']);
+  assert.deepEqual(data.categories.secondary_school.places.map(p => [p.name, p.source]), [['Coláiste Eoin', 'department_of_education']]);
+  assert.deepEqual(data.categories.other_school.places.map(p => p.name), ['Montessori Centre']);
+  assert.equal(data.schools_source, 'mixed');
+  db.close(); fs.rmSync(dir, { recursive: true, force: true });
+});

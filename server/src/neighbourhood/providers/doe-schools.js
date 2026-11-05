@@ -9,6 +9,8 @@ function createDoeSchools({ db }) {
   return {
     name: 'doe-schools',
     available: () => db.schoolsCount() > 0,
+    /* Which levels have been imported (each level switches to official data on its own). */
+    levels: () => db.schoolsMeta().map(m => m.level),
     /* Changes whenever a list is re-imported, so profiles built from older lists are rebuilt. */
     version: () => db.schoolsMeta().map(m => `${m.level}:${m.n}:${m.imported_at}`).join('|'),
     /* Internal provenance stored with each profile (not shown on the page). */

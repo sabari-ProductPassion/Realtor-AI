@@ -1,7 +1,7 @@
 'use strict';
 /* Neighbourhood pipeline: geocode → find places → distances → dedupe → nearest 5 → JSON + summary.
    Plain code end to end; providers are passed in so they can be swapped or faked. */
-const { haversine, dedupe, nearest, nearestInBounds } = require('./geo');
+const { haversine, dedupe, nearest, nearestInBounds, normaliseName } = require('./geo');
 const { CATEGORIES, ALL } = require('./categories');
 const { templateSummary } = require('./summary-template');
 const { validateSummary } = require('./validate');
@@ -20,12 +20,17 @@ async function buildProfile({ address, geocoder, places, router, schools, radius
   if (location.confidence === 'low') warnings.push('low_confidence_geocode');
 
   let found = await places.findNearby({ lat: location.lat, lon: location.lon, radiusM, categories: ALL });
-  // Official school lists, when imported, replace OpenStreetMap's best-effort schools.
-  let officialSchools = false;
+  // Official school lists replace OpenStreetMap's best-effort schools level by level. OpenStreetMap schools are
+  // kept for levels without an official list, unless the same school is already in the official data.
+  let officialLevels = [];
   if (schools && schools.available()) {
-    found = found.filter(p => !SCHOOL_CATS.includes(p.category)).concat(await schools.findNearby({ lat: location.lat, lon: location.lon, radiusM }));
-    officialSchools = true;
+    officialLevels = schools.levels();
+    const official = (await schools.findNearby({ lat: location.lat, lon: location.lon, radiusM })).filter(p => officialLevels.includes(p.category));
+    const officialNames = new Set(official.map(p => normaliseName(p.name)));
+    found = found.filter(p => !SCHOOL_CATS.includes(p.category) || (!officialLevels.includes(p.category) && !officialNames.has(normaliseName(p.name))))
+      .concat(official);
   }
+  const officialSchools = officialLevels.length > 0;
   // Areas (parks, playgrounds) are measured to the nearest edge of their outline; everything else to its position.
   const withDist = found.map(p => {
     const target = CATEGORIES[p.category] && CATEGORIES[p.category].area && p.bounds ? nearestInBounds(location.lat, location.lon, p.bounds) : { lat: p.lat, lon: p.lon };
@@ -73,7 +78,8 @@ async function buildProfile({ address, geocoder, places, router, schools, radius
     categories,
     sources: [{ name: 'OpenStreetMap', attribution: '© OpenStreetMap contributors', licence: 'ODbL', fetched_at: now() },
       ...(officialSchools ? [schools.sourceInfo()] : [])],
-    schools_source: officialSchools ? 'department_of_education' : 'openstreetmap',
+    schools_source: officialLevels.length >= 2 ? 'department_of_education' : officialSchools ? 'mixed' : 'openstreetmap',
+    ...(officialSchools ? { schools_official_levels: officialLevels } : {}),
     ...(officialSchools ? { schools_version: schools.version() } : {}),
     warnings
   };
