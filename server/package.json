@@ -13,6 +13,7 @@
     "geocode": "node --disable-warning=ExperimentalWarning scripts/geocode.js"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.4.0"
+    "@anthropic-ai/sdk": "^1.4.0",
+    "playwright-core": "1.63.0"
   }
 }

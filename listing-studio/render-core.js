@@ -505,7 +505,44 @@
     F = null; M = null;
   }
 
+  /* ---------- listing → slide data (shared by the studio and the server, so facts are mapped identically) ----------
+     Price, address, beds, baths, area and BER come only from the listing row; nothing is generated. */
+  /* Neighbourhood profile → slide rows: nearest primary school, nearest secondary school, up to 3 grocery stores. */
+  function neighbourhoodRows(data) {
+    if (!data || !data.categories) return null;
+    const c = data.categories, walking = data.distance_type === 'walking';
+    const dist = p => {
+      if (p.distance_type === 'walking' && p.walking_time_s) return `${Math.max(1, Math.round(p.walking_time_s / 60))} min walk`;
+      const m = p.distance_m, t = m < 1000 ? `${Math.max(10, Math.round(m / 10) * 10)} m` : `${(m / 1000).toFixed(1)} km`;
+      return p.distance_type === 'walking' ? `${t} walk` : t;
+    };
+    const first = k => c[k] && c[k].places[0];
+    const rows = [
+      { label: 'Primary school', name: first('primary_school') ? first('primary_school').name : null, dist: first('primary_school') ? dist(first('primary_school')) : '' },
+      { label: 'Secondary school', name: first('secondary_school') ? first('secondary_school').name : null, dist: first('secondary_school') ? dist(first('secondary_school')) : '' }
+    ];
+    const shops = (c.grocery && c.grocery.places.slice(0, 3)) || [];
+    if (!shops.length) rows.push({ label: 'Grocery stores', name: null, dist: '' });
+    shops.forEach((p, k) => rows.push({ label: k === 0 ? 'Grocery stores' : '', name: p.name, dist: dist(p) }));
+    return rows.some(r => r.name) ? { walking, rows } : null;
+  }
+
+  const DEFAULT_COLOURS = { brandColor: '#0e5a4a', accentColor: '#f2b544' };
+  function slideData(listing, agent, neighbourhoodData) {
+    const l = listing || {}, a = agent || {};
+    const eur = new Intl.NumberFormat('en-IE', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 });
+    const num = v => (v === null || v === undefined ? '' : String(Number(v.toFixed ? v.toFixed(1) : v)));
+    return {
+      address: l.address || '', price: l.price === null || l.price === undefined ? '' : eur.format(l.price),
+      beds: num(l.bedrooms), baths: num(l.bathrooms), area: l.area_sqm === null || l.area_sqm === undefined ? '' : num(l.area_sqm) + ' m²',
+      features: l.features || [], status: l.status || 'Just Listed', open: '', ber: l.ber || '',
+      agent: a.name || '', phone: a.phone || '', brand: a.company || '',
+      neighbourhood: neighbourhoodRows(neighbourhoodData), ...DEFAULT_COLOURS
+    };
+  }
+
   const api = {
+    slideData, neighbourhoodRows, DEFAULT_COLOURS,
     AR, MA, SE, TEMPLATES, makeFrame, slideList, drawSlide, drawBer,
     cover, rr, circleImg, initialsOf, wrapLines, hexToRgb, rgba, luminance, onColor, facts, setSpacing, fit
   };

@@ -560,37 +560,15 @@ const PREVIEW = !!LISTING_ID && new URLSearchParams(location.search).get('previe
 if (PREVIEW) document.documentElement.classList.add('preview');
 
 /* Neighbourhood profile → slide rows: nearest primary school, nearest secondary school, up to 3 grocery stores. */
-function neighbourhoodRows(data){
-  if (!data || !data.categories) return null;
-  const c = data.categories, walking = data.distance_type === 'walking';
-  const dist = p => {
-    if (p.distance_type === 'walking' && p.walking_time_s) return `${Math.max(1, Math.round(p.walking_time_s / 60))} min walk`;
-    const m = p.distance_m, t = m < 1000 ? `${Math.max(10, Math.round(m / 10) * 10)} m` : `${(m / 1000).toFixed(1)} km`;
-    return p.distance_type === 'walking' ? `${t} walk` : t;
-  };
-  const first = k => c[k] && c[k].places[0];
-  const rows = [
-    { label: 'Primary school', name: first('primary_school') ? first('primary_school').name : null, dist: first('primary_school') ? dist(first('primary_school')) : '' },
-    { label: 'Secondary school', name: first('secondary_school') ? first('secondary_school').name : null, dist: first('secondary_school') ? dist(first('secondary_school')) : '' }
-  ];
-  const shops = (c.grocery && c.grocery.places.slice(0, 3)) || [];
-  if (!shops.length) rows.push({ label: 'Grocery stores', name: null, dist: '' });
-  shops.forEach((p, k) => rows.push({ label: k === 0 ? 'Grocery stores' : '', name: p.name, dist: dist(p) }));
-  return rows.some(r => r.name) ? { walking, rows } : null;
-}
-
 async function fetchListing(id){
   const get = async url => { const r = await fetch(url, { credentials: 'same-origin' }); if (!r.ok) throw new Error(r.status === 404 ? 'That listing was not found.' : 'Could not load the listing.'); return r.json(); };
   const [{ listing: l }, me, nb] = await Promise.all([get('/api/listings/' + id), get('/api/me').catch(() => null),
     get(`/api/listings/${id}/neighbourhood`).catch(() => null)]);
-  const eur = new Intl.NumberFormat('en-IE', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 });
-  const num = v => v === null || v === undefined ? '' : String(Number(v.toFixed ? v.toFixed(1) : v));
+  // Same mapping as the server renderer (render-core.js), so both draw identical facts.
+  const d = ListingRender.slideData(l, me && me.user, nb && nb.data);
+  delete d.brandColor; delete d.accentColor; // keep the studio's chosen colours
   return {
-    l,
-    d: { address: l.address || '', price: l.price === null ? '' : eur.format(l.price), beds: num(l.bedrooms), baths: num(l.bathrooms),
-         area: l.area_sqm === null ? '' : num(l.area_sqm) + ' m²', features: l.features || [], status: 'Just Listed', open: '', ber: l.ber || '',
-         agent: me && me.user ? me.user.name : '', phone: me && me.user ? me.user.phone || '' : '', brand: me && me.user ? me.user.company || '' : '',
-         neighbourhood: neighbourhoodRows(nb && nb.data) },
+    l, d,
     agentPhoto: me && me.user && me.user.has_avatar ? '/api/me/avatar' : null,
     photos: l.images.slice(0, MAX_PHOTOS).map(iid => ({ src: `/api/listings/${l.id}/images/${iid}` }))
   };

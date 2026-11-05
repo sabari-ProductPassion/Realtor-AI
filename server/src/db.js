@@ -106,6 +106,7 @@ function openDb(dbPath) {
   addCols('listings', [['ber', "TEXT NOT NULL DEFAULT ''"], ['seller_email', "TEXT NOT NULL DEFAULT ''"],
     ['description', "TEXT NOT NULL DEFAULT ''"], ['enquiry_token', 'TEXT']]);
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS listings_enquiry_token ON listings(enquiry_token)');
+  db.exec('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)'); // server-wide values (e.g. media salt)
   /* Neighbourhood profile (generated, never user-editable) and its job state. */
   addCols('listings', [['neighbourhood_data', 'TEXT'], ['neighbourhood_summary', 'TEXT'], ['neighbourhood_generated_at', 'INTEGER']]);
   db.exec(`CREATE TABLE IF NOT EXISTS neighbourhood_jobs (
@@ -231,6 +232,9 @@ function openDb(dbPath) {
     purgeExpired: () => { q.purgeSessions.run(Date.now()); },
 
     setAvatar: (userId, data, mime) => { q.setAvatar.run(data, mime, userId); },
+    getUserById: id => db.prepare('SELECT id, email, name, phone, company FROM users WHERE id = ?').get(id) || null,
+    getSetting: key => (db.prepare('SELECT value FROM settings WHERE key = ?').get(key) || {}).value || null,
+    setSetting(key, value) { db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value); return value; },
     updateProfile(userId, f) {
       const cols = ['name', 'phone', 'company'].filter(c => f[c] !== undefined);
       if (cols.length) db.prepare(`UPDATE users SET ${cols.map(c => c + ' = ?').join(', ')} WHERE id = ?`).run(...cols.map(c => f[c]), userId);

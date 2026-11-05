@@ -13,6 +13,8 @@ const app = createApp({
   resendKey: process.env.RESEND_API_KEY,
   mailFrom: process.env.MAIL_FROM,
   anthropicKey: process.env.ANTHROPIC_API_KEY,
+  publicBaseUrl: process.env.PUBLIC_BASE_URL,
+  mediaDir: process.env.MEDIA_DIR,
   neighbourhood: neighbourhoodFromEnv()
 });
 

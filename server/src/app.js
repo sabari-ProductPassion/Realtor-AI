@@ -13,6 +13,9 @@ const { createMailer } = require('./mail');
 const D = require('./digest');
 const { createNeighbourhoodService } = require('./neighbourhood/jobs');
 const { createDoeSchools } = require('./neighbourhood/providers/doe-schools');
+const { createRenderer } = require('./render/renderer');
+const { createLocalStorage, isKey: isMediaKey } = require('./render/storage');
+const { createMediaService } = require('./render/media');
 
 const COOKIE = 'rai_session';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -58,6 +61,10 @@ function createApp(opts = {}) {
   const nb = opts.neighbourhood ? createNeighbourhoodService({ db,
     schools: opts.neighbourhood.schools !== undefined ? opts.neighbourhood.schools : createDoeSchools({ db }), ...opts.neighbourhood }) : null;
   if (nb && opts.neighbourhood.autoStart !== false) nb.start();
+  // Rendered images: Chromium starts only when something is rendered. Files are served publicly at /media/<unguessable key>.
+  const renderer = opts.renderer || createRenderer();
+  const storage = opts.storage || createLocalStorage({ dir: opts.mediaDir || path.join(__dirname, '..', 'data', 'media'), publicBaseUrl: opts.publicBaseUrl || '' });
+  const media = createMediaService({ db, renderer, storage });
 
   db.purgeExpired();
   const purgeTimer = setInterval(() => db.purgeExpired(), 60 * 60 * 1000);
@@ -401,6 +408,27 @@ function createApp(opts = {}) {
     }
   }
 
+  /* Renders (or reuses) the image sets for a listing, one per platform. */
+  async function renderRoute(req, res, user, listingId) {
+    if (!db.getListing(listingId, user.id)) return json(res, 404, { error: 'Listing not found.' });
+    const body = await readJson(req);
+    const platforms = Array.isArray(body.platforms) && body.platforms.length ? body.platforms : ['instagram', 'facebook', 'tiktok'];
+    if (!platforms.every(p => ['instagram', 'facebook', 'tiktok'].includes(p))) return json(res, 400, { error: 'Unknown platform.' });
+    const template = Number.isInteger(body.template) && body.template >= 0 && body.template <= 4 ? body.template : 0;
+    try {
+      const sets = {};
+      for (const p of platforms) {
+        const m = await media.prepare(user.id, listingId, p, { template });
+        sets[p] = { set_id: m.set_id, reused: m.reused, slides: m.slides.map(({ index, kind, width, height, url }) => ({ index, kind, width, height, url })) };
+      }
+      json(res, 200, { sets, public_urls: storage.isPublic });
+    } catch (e) {
+      if (e.status) throw e;
+      console.error('render:', e.message);
+      json(res, 503, { error: e.message });
+    }
+  }
+
   /* [method list, pattern, handler(req, res, user, params, url)] for signed-in routes. */
   const AUTHED = [
     [['GET', 'PATCH'], /^\/api\/me$/, async (req, res, u) => {
@@ -419,6 +447,7 @@ function createApp(opts = {}) {
     [['GET', 'DELETE'], /^\/api\/listings\/(\d{1,12})\/images\/(\d{1,12})$/, (req, res, u, p, url) => imagesRoute(req, res, u, +p[1], +p[2], url)],
     [['GET', 'POST'], /^\/api\/listings\/(\d{1,12})\/enquiries$/, (req, res, u, p) => enquiriesRoute(req, res, u, +p[1])],
     [['POST'], /^\/api\/listings\/(\d{1,12})\/enquiries\/email$/, (req, res, u, p) => emailEnquiries(req, res, u, +p[1])],
+    [['POST'], /^\/api\/listings\/(\d{1,12})\/render$/, (req, res, u, p) => renderRoute(req, res, u, +p[1])],
     [['GET', 'POST'], /^\/api\/listings\/(\d{1,12})\/neighbourhood$/, (req, res, u, p) => neighbourhoodRoute(req, res, u, +p[1])],
     [['POST', 'DELETE'], /^\/api\/listings\/(\d{1,12})\/enquiry-link$/, (req, res, u, p) => enquiryLinkRoute(req, res, u, +p[1])],
     [['PATCH', 'DELETE'], /^\/api\/enquiries\/(\d{1,12})$/, (req, res, u, p) => enquiryRoute(req, res, u, +p[1])],
@@ -475,6 +504,15 @@ function createApp(opts = {}) {
     if (/^\/enquire\/[\w-]{16}$/.test(p)) {
       return sendFile(res, path.join(PUBLIC_DIR, 'enquire.html'), 'text/html; charset=utf-8', { 'Content-Security-Policy': PAGE_CSP });
     }
+    // Rendered slide images: public (Instagram and TikTok fetch them), unguessable paths, JPEGs only.
+    if (p.startsWith('/media/')) {
+      const key = p.slice('/media/'.length);
+      const buf = isMediaKey(key) && key.endsWith('.jpg') ? storage.read(key) : null;
+      if (!buf) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Not found'); }
+      res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': buf.length, 'Cache-Control': 'public, max-age=31536000, immutable',
+        'Content-Security-Policy': "default-src 'none'; sandbox" });
+      return res.end(m === 'HEAD' ? undefined : buf);
+    }
     if (p === '/studio') {
       if (!currentUser(req)) return redirect(res, '/login');
       // The property page embeds the studio's slide preview, so allow framing by this site only.
@@ -504,7 +542,8 @@ function createApp(opts = {}) {
       json(res, status, { error: status === 500 ? 'Something went wrong. Try again.' : err.message }, err.close ? { Connection: 'close' } : {});
     });
   });
-  server.on('close', () => { clearInterval(purgeTimer); if (nb) nb.stop(); db.close(); });
+  server.on('close', () => { clearInterval(purgeTimer); if (nb) nb.stop(); renderer.close().catch(() => {}); db.close(); });
+  server.media = media; server.storage = storage; // exposed for tests and the publishing worker
   server.neighbourhood = nb; // exposed for tests (tick, recoverAndBackfill)
   return server;
 }
