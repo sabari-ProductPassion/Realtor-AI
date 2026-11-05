@@ -187,7 +187,7 @@ test('address not found: no retries, clear message', async () => {
   T += 10_001; await a.nb.tick();
   const j = (await nbOf(a, ck, id)).job;
   assert.equal(j.status, 'not_found');
-  assert.match(j.last_error, /could not be found/);
+  assert.match(j.last_error, /couldn't find this address/);
   await a.close();
 });
 

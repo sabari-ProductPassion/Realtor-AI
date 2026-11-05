@@ -9,7 +9,8 @@
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning src/server.js",
     "test": "node --disable-warning=ExperimentalWarning --test \"test/*.test.js\"",
-    "import-schools": "node --disable-warning=ExperimentalWarning scripts/import-schools.js"
+    "import-schools": "node --disable-warning=ExperimentalWarning scripts/import-schools.js",
+    "geocode": "node --disable-warning=ExperimentalWarning scripts/geocode.js"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.4.0"

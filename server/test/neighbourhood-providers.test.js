@@ -28,13 +28,29 @@ test('nominatim: Eircode query only counts as high when the postcode matches', (
   assert.equal(N.toLocation(nomResult({ place_rank: 30, address: { postcode: 'A94 Z999' } }), q).confidence, 'low');
 });
 
-test('nominatim: query plan uses the Eircode from the address, then the address', () => {
-  const { eircode, queries } = N.queriesFor('Apt 7, The Quays, Ringsend, Dublin 4, D04 KE66');
-  assert.equal(eircode, 'D04 KE66');
-  assert.deepEqual(queries.map(q => q.kind), ['eircode', 'address', 'address_partial']);
-  assert.equal(queries[0].params.postalcode, 'D04KE66');
-  assert.equal(queries[1].params.q, 'Apt 7, The Quays, Ringsend, Dublin 4');
-  assert.equal(queries[2].params.q, 'The Quays, Ringsend, Dublin 4');
+const plan = a => N.queriesFor(a).queries.map(q => `${q.kind}: ${q.params.q || q.params.postalcode}`);
+
+test('nominatim: search plan goes Eircode, full address, without house number, then coarser areas', () => {
+  assert.deepEqual(plan('14 Maple Avenue, Stillorgan, Co. Dublin, A94 X2Y7'), [
+    'eircode: A94X2Y7', 'address: 14 Maple Avenue, Stillorgan, County Dublin', 'street: Maple Avenue, Stillorgan, County Dublin',
+    'area: Stillorgan, County Dublin', 'area: County Dublin']);
+});
+
+test('nominatim: apartment lines, "Ireland" and duplicates are dropped; lone house numbers join the street', () => {
+  assert.deepEqual(plan('Apt 7, The Quays, Ringsend, Dublin 4, Ireland'), ['address: The Quays, Ringsend, Dublin 4', 'area: Ringsend, Dublin 4', 'area: Dublin 4']);
+  assert.deepEqual(plan('12\nMain Street\nKilkenny'), ['address: 12 Main Street, Kilkenny', 'street: Main Street, Kilkenny', 'area: Kilkenny']);
+  assert.deepEqual(plan('Rose Cottage, Ballyboy, Clonmel, Co Tipperary'),
+    ['address: Rose Cottage, Ballyboy, Clonmel, County Tipperary', 'area: Ballyboy, Clonmel, County Tipperary', 'area: Clonmel, County Tipperary', 'area: County Tipperary']);
+  assert.deepEqual(N.addressParts('Unit 4, Flat 2, Main St, Ireland').parts, ['Main St']);
+});
+
+test('nominatim: an unknown townland no longer means "not found": a coarser search is used, with low confidence', async () => {
+  const f = fakeFetch(url => { const q = new URL(url).searchParams.get('q') || ''; return res(q.startsWith('Clonmel') ? [nomResult({ place_rank: 16, display_name: 'Clonmel, County Tipperary, Ireland' })] : []); });
+  const seen = [];
+  const loc = await N.createNominatim({ url: 'http://nom.test', fetchImpl: f, minGapMs: 0 }).geocode('Rose Cottage, Ballyboy, Clonmel, Co. Tipperary', { onAttempt: a => seen.push([a.kind, !!a.location]) });
+  assert.equal(loc.confidence, 'low');
+  assert.match(loc.matched, /^Clonmel/);
+  assert.deepEqual(seen, [['address', false], ['area', false], ['area', true], ['area', false]]);
 });
 
 test('nominatim: stops at the first good match; sends Ireland-only search with a User-Agent', async () => {
@@ -55,7 +71,7 @@ test('nominatim: falls back through queries, keeps the best low match, or return
   const g = N.createNominatim({ url: 'http://nom.test', fetchImpl: f, minGapMs: 0 });
   const loc = await g.geocode('Apt 7, The Quays, Ringsend, D04 KE66');
   assert.equal(loc.confidence, 'low');
-  assert.equal(f.calls.length, 3);
+  assert.equal(f.calls.length, 3, 'Eircode, "The Quays, Ringsend", then "Ringsend"');
   const none = N.createNominatim({ url: 'http://nom.test', fetchImpl: fakeFetch(() => res([])), minGapMs: 0 });
   assert.equal(await none.geocode('Nowhere'), null);
 });

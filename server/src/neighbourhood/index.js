@@ -14,8 +14,13 @@ class NotFoundError extends Error { constructor(m) { super(m); this.permanent = 
 const SCHOOL_CATS = ['primary_school', 'secondary_school', 'other_school'];
 
 async function buildProfile({ address, geocoder, places, router, schools, radiusM = 2000, limit = 5, now = Date.now }) {
-  const location = await geocoder.geocode(address);
-  if (!location) throw new NotFoundError('The address could not be found on the map. Add more detail or an Eircode.');
+  const tried = [];
+  const location = await geocoder.geocode(address, { onAttempt: a => tried.push(a.text) });
+  if (!location) {
+    const list = tried.slice(0, 4).map(t => `"${t}"`).join(', ');
+    throw new NotFoundError(`OpenStreetMap couldn't find this address${list ? ` (searched for ${list})` : ''}. ` +
+      'Check the spelling, or make sure the street and town are on separate lines separated by commas. Adding the Eircode can help.');
+  }
   const warnings = [];
   if (location.confidence === 'low') warnings.push('low_confidence_geocode');
 

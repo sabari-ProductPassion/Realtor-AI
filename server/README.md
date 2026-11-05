@@ -46,7 +46,16 @@ Open http://127.0.0.1:3000. Signed-out visitors are sent to `/login`. After sign
   - Without `ANTHROPIC_API_KEY`, the panel says the AI summary is off and still shows the lists.
   - Only property IDs, addresses, times, counts and buyers' first names are sent to Claude. No emails, phone numbers, surnames, messages or seller details.
 - **Neighbourhood** (property page): built in the background when a listing's address is set or changed (after a 10-second pause). When the server starts, it also queues every listing whose profile is missing, from an older version, or built before the current school lists were imported.
-  - The address is located with OpenStreetMap Nominatim. An Eircode written in the address is found and tried first, and the match confidence (high/medium/low) is recorded.
+  - The address is located with OpenStreetMap Nominatim, recording how confident the match is (high/medium/low). Search order:
+    1. An Eircode written in the address.
+    2. The full address ("Co." read as "County"; apartment/unit lines and "Ireland" dropped).
+    3. The address without the house number.
+    4. Coarser versions, dropping lines from the front (e.g. an unknown townland) down to the town.
+
+    County-only matches aren't used. When nothing matches, the page lists the searches tried. To see exactly what Nominatim returns for an address:
+    ```bash
+    npm run geocode -- "14 Maple Avenue, Stillorgan, Co. Dublin, A94 X2Y7"
+    ```
   - Within 2 km it finds, in three groups:
     - **Education:** primary and secondary schools, plus colleges and universities. Schools come from the Department of Education lists when imported (see below); otherwise from OpenStreetMap, split by level as well as tags and names allow, with an "Other schools" group.
     - **Shops and food:** grocery stores (Tesco, Lidl, Aldi, SuperValu, Centra, Dunnes and others, recognised by brand), coffee shops, and restaurants (including fast food).
