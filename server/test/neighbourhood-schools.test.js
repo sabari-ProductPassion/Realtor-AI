@@ -81,6 +81,9 @@ test('import script: imports, reports skips, replaces a level, and fails clearly
   assert.throws(() => run(['--level', 'post-primary', bad, '--db', db]), e => e.status === 1 && /no coordinates; it needs a geocoder/.test(e.stderr));
   const dry = run(['--dry-run', '--level', 'primary', good]);
   assert.match(dry, /^\[dry run\]/);
+  const home = os.homedir(), rel = path.relative(home, good);
+  if (!rel.startsWith('..')) assert.match(run(['--dry-run', '--level', 'primary', `~/${rel}`]), /^\[dry run\]/, 'a quoted ~ path is expanded');
+  assert.throws(() => run(['--dry-run', '--level', 'primary', path.join(dir, 'missing file.csv')]), e => e.status === 1 && e.stderr.includes(`File not found: ${path.join(dir, 'missing file.csv')}`));
   fs.rmSync(dir, { recursive: true, force: true });
 });
 

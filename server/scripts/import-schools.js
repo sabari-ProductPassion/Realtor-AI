@@ -8,13 +8,17 @@
    neighbourhood profiles that were made with OpenStreetMap's schools. */
 const fs = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
+
+/* "~/x" → home/x, so quoted paths with a tilde (which the shell doesn't expand) still work. */
+const expandHome = p => (p === '~' || p.startsWith('~/') ? path.join(os.homedir(), p.slice(1)) : p);
 const { parseCsv, mapColumns, toSchools, LEVELS } = require('../src/neighbourhood/school-import');
 
 function main(argv) {
   const files = [], opts = { db: process.env.DB_PATH || path.join(__dirname, '..', 'data', 'realtor-ai.db'), dryRun: false, includeSpecial: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--level') { const level = LEVELS[String(argv[++i]).toLowerCase()]; const file = argv[++i]; if (!level || !file) usage(`--level needs primary|post-primary and a file`); files.push({ level, file }); }
+    if (a === '--level') { const level = LEVELS[String(argv[++i]).toLowerCase()]; const file = argv[++i]; if (!level || !file) usage(`--level needs primary|post-primary and a file`); files.push({ level, file: path.resolve(expandHome(file)) }); }
     else if (a === '--db') opts.db = argv[++i];
     else if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--include-special') opts.includeSpecial = true;
@@ -33,7 +37,7 @@ function main(argv) {
       const reasons = skipped.reduce((m, s) => (m[s.reason] = (m[s.reason] || 0) + 1, m), {});
       console.log(`${opts.dryRun ? '[dry run] ' : ''}${path.basename(file)}: ${schools.length} ${level.replace('_', ' ')}s imported (coordinates: ${mapping.coords})` +
         (skipped.length ? `; skipped ${skipped.length}: ${Object.entries(reasons).map(([r, n]) => `${n} ${r}`).join(', ')}` : ''));
-    } catch (e) { failed = true; console.error(`${path.basename(file)}: ${e.message}`); }
+    } catch (e) { failed = true; console.error(e.code === 'ENOENT' ? `File not found: ${file}` : `${path.basename(file)}: ${e.message}`); }
   }
   if (db) db.close();
   if (!failed && !opts.dryRun) console.log('Done. Restart the server to rebuild neighbourhood profiles with the official school lists.');
