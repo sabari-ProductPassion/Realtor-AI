@@ -38,7 +38,7 @@ function templateSummary(data) {
   if (none.length) lines.push(`None found within ${km} km: ${none.join(', ')}.`);
   const any = Object.values(data.categories).some(c => c.places.length);
   const walking = Object.values(data.categories).some(c => c.places.some(p => p.distance_type === 'walking'));
-  const sources = data.schools_source === 'department_of_education' ? 'OpenStreetMap; schools from the Department of Education.' : 'OpenStreetMap.';
+  const sources = 'OpenStreetMap.';
   lines.push(!any ? `Source: ${sources}` : walking
     ? `Distances are walking distances along paths and roads, to the nearest edge for parks and playgrounds. Places are within ${km} km in a straight line. Source: ${sources}`
     : `Distances are straight-line ("as the crow flies"). Places are within ${km} km. Source: ${sources}`);

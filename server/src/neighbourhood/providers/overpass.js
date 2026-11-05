@@ -8,7 +8,7 @@ function buildQuery(lat, lon, radiusM) {
   const a = `(around:${Math.round(radiusM)},${lat.toFixed(6)},${lon.toFixed(6)})`;
   return `[out:json][timeout:40];
 (
-  nwr${a}["amenity"~"^(school|college|university|cafe|restaurant|community_centre|gym)$"];
+  nwr${a}["amenity"~"^(school|college|university|cafe|restaurant|fast_food|community_centre|gym)$"];
   nwr${a}["shop"~"^(supermarket|convenience|grocery)$"];
   nwr${a}["leisure"~"^(fitness_centre|playground|park)$"];
 );

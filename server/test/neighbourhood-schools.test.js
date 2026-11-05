@@ -33,7 +33,8 @@ test('mapColumns: skips title rows, matches common header variants', () => {
   assert.equal(m.coords, 'latlon');
   assert.deepEqual(m.map.address, [2, 3]);
   const { schools } = S.toSchools(rows, m);
-  assert.deepEqual(schools, [{ roll_number: '12345A', name: 'Scoil Mhuire', address: 'Main St, Stillorgan, Dublin', eircode: 'A94 X2Y7', lat: 53.29, lon: -6.19, details: { ethos: 'Catholic', enrolment: 210 } }]);
+  assert.deepEqual(schools, [{ roll_number: '12345A', name: 'Scoil Mhuire', address: 'Main St, Stillorgan, Dublin', eircode: 'A94 X2Y7', lat: 53.29, lon: -6.19 }],
+    'ethos and pupil numbers are not kept');
 });
 
 test('mapColumns: clear errors listing the headers it found', () => {
@@ -86,7 +87,7 @@ test('import script: imports, reports skips, replaces a level, and fails clearly
 test('profiles use official schools when imported, and record the source', async () => {
   const dir = tmp(), db = openDb(path.join(dir, 't.db'));
   const home = { lat: 53.29, lon: -6.19 }, north = m => home.lat + m / 111195;
-  db.replaceSchools('primary_school', [{ roll_number: '11111A', name: 'Scoil Mhuire', lat: north(500), lon: home.lon, details: { ethos: 'Catholic' } }], 'primary.csv', 1);
+  db.replaceSchools('primary_school', [{ roll_number: '11111A', name: 'Scoil Mhuire', lat: north(500), lon: home.lon }], 'primary.csv', 1);
   db.replaceSchools('secondary_school', [{ roll_number: '22222B', name: 'Coláiste Eoin', lat: north(1200), lon: home.lon }, { roll_number: '33333C', name: 'Far College', lat: north(5000), lon: home.lon }], 'pp.csv', 2);
   const schools = createDoeSchools({ db });
   assert.equal(schools.available(), true);
@@ -95,12 +96,12 @@ test('profiles use official schools when imported, and record the source', async
     { category: 'primary_school', name: 'OSM Guess N.S.', lat: north(100), lon: home.lon, source: 'openstreetmap', source_id: 'osm:node/1', tags: {} },
     { category: 'grocery', name: 'Tesco', lat: north(300), lon: home.lon, source: 'openstreetmap', source_id: 'osm:node/2', tags: {} }] };
   const { data, summary } = await buildProfile({ address: 'x', geocoder, places, router: null, schools });
-  assert.deepEqual(data.categories.primary_school.places.map(p => [p.name, p.source, p.id, p.details.ethos]), [['Scoil Mhuire', 'department_of_education', 'doe:11111A', 'Catholic']]);
+  assert.deepEqual(data.categories.primary_school.places.map(p => [p.name, p.source, p.id, p.details]), [['Scoil Mhuire', 'department_of_education', 'doe:11111A', undefined]]);
   assert.deepEqual(data.categories.secondary_school.places.map(p => p.name), ['Coláiste Eoin'], 'outside 2 km excluded');
   assert.equal(data.categories.other_school.places.length, 0, 'OpenStreetMap schools dropped');
   assert.equal(data.schools_source, 'department_of_education');
   assert.ok(data.sources.some(s => /Department of Education/.test(s.name)));
-  assert.match(summary, /schools from the Department of Education/);
+  assert.doesNotMatch(summary, /Department of Education/, 'no credit in the summary');
   assert.equal(data.categories.grocery.places[0].name, 'Tesco');
   db.close(); fs.rmSync(dir, { recursive: true, force: true });
 });

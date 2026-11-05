@@ -53,7 +53,7 @@ function categorise(tags = {}) {
   if (tags.amenity === 'university' || tags.amenity === 'college') return 'college';
   if (tags.shop === 'supermarket' || tags.shop === 'convenience' || tags.shop === 'grocery') return 'grocery';
   if (tags.amenity === 'cafe') return 'cafe';
-  if (tags.amenity === 'restaurant') return 'restaurant';
+  if (tags.amenity === 'restaurant' || tags.amenity === 'fast_food') return 'restaurant';
   if (tags.leisure === 'fitness_centre' || tags.amenity === 'gym') return 'gym';
   if (tags.leisure === 'playground') return 'playground';
   if (tags.leisure === 'park') return 'park';

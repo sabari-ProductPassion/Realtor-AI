@@ -1,5 +1,6 @@
 'use strict';
-/* Parsing for the Department of Education school lists (CSV). Column names are matched by common
+/* Parsing for the Department of Education school lists (CSV). Only identity and location are kept
+   (roll number, name, address, Eircode, coordinates). Column names are matched by common
    variants rather than fixed positions, and the importer stops with the headers it found when the
    required ones are missing, so a format change is reported instead of silently mis-imported. */
 const { itmToWgs84 } = require('./geo');
@@ -32,11 +33,7 @@ const ALIASES = {
   lon: ['longitude', 'long', 'lon', 'lng', 'xlongitude', 'wgs84longitude'],
   east: ['easting', 'itmeasting', 'xitm', 'itmx', 'x', 'eastingitm'],
   north: ['northing', 'itmnorthing', 'yitm', 'itmy', 'y', 'northingitm'],
-  ethos: ['ethos', 'ethosdescription', 'ethosreligion', 'religion', 'patron'],
-  gender: ['gender', 'schoolgender', 'genderdescription'],
-  deis: ['deis', 'deisstatus', 'deisschool'],
-  enrolment: ['enrolment', 'enrolments', 'totalpupils', 'pupils', 'totalenrolment', 'total'],
-  type: ['schooltype', 'type', 'schooltypedescription']
+  type: ['schooltype', 'type', 'schooltypedescription'] // only used to skip special schools; not stored
 };
 
 /* Finds the header row (the first row with a roll-number column, so title rows above the table are skipped)
@@ -84,13 +81,10 @@ function toSchools(rows, { map, headerRow, coords }, { includeSpecial = false } 
     }
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) { skipped.push({ roll, reason: 'no coordinates' }); continue; }
     if (lat < IRELAND.minLat || lat > IRELAND.maxLat || lon < IRELAND.minLon || lon > IRELAND.maxLon) { skipped.push({ roll, reason: 'coordinates outside Ireland' }); continue; }
-    const details = {};
-    for (const k of ['ethos', 'gender', 'deis', 'type']) { const v = get(r, map[k]); if (v) details[k] = v; }
-    const enrol = num(get(r, map.enrolment)); if (Number.isFinite(enrol)) details.enrolment = enrol;
     const county = get(r, map.county);
     const address = [...map.address.map(i => get(r, i)), county].filter(Boolean).join(', ');
     seen.add(roll);
-    schools.push({ roll_number: roll, name, address, eircode: get(r, map.eircode).toUpperCase(), lat, lon, details });
+    schools.push({ roll_number: roll, name, address, eircode: get(r, map.eircode).toUpperCase(), lat, lon });
   }
   return { schools, skipped };
 }

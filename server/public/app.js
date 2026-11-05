@@ -1011,7 +1011,7 @@
     const d = n.data;
     const walking = d.distance_type === 'walking';
     card.append(h('p', { class: 'sub', text: `Within ${d.radius_m / 1000} km · ${walking ? 'walking distances' : 'straight-line distances'} · OpenStreetMap` +
-      (d.schools_source === 'department_of_education' ? ' · schools from the Department of Education' : ' · school levels are best-effort') }));
+      (d.schools_source === 'department_of_education' ? '' : ' · school levels are best-effort') }));
     const notes = [];
     if (d.location.confidence === 'low') notes.push(`Approximate location: the address matched "${d.location.matched.split(',').slice(0, 3).join(',')}", not an exact building. Adding the Eircode to the address usually fixes this.`);
     if (d.warnings.includes('walking_distance_unavailable')) notes.push('Walking distances were unavailable, so these are straight-line distances.');
@@ -1024,7 +1024,6 @@
     const groups = [...new Set(shown.map(k => d.categories[k].group || 'Nearby'))];
     const extra = p => {
       const bits = [];
-      if (p.details) { if (p.details.ethos) bits.push(p.details.ethos); if (p.details.gender) bits.push(p.details.gender); if (p.details.enrolment != null) bits.push(`${p.details.enrolment} pupils`); }
       if (p.brand && p.brand !== 'Other' && !p.name.toLowerCase().includes(p.brand.toLowerCase())) bits.push(p.brand);
       return bits.length ? h('span', { class: 'src', text: ` · ${bits.join(' · ')}` }) : null;
     };

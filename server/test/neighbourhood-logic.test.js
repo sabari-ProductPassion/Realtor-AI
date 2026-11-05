@@ -99,7 +99,7 @@ test('categorise and grocery brands', () => {
   assert.equal(C.categorise({ leisure: 'park' }), 'park');
   assert.equal(C.categorise({ amenity: 'community_centre' }), 'community_centre');
   assert.equal(C.categorise({ amenity: 'bank' }), null);
-  assert.equal(C.categorise({ amenity: 'fast_food' }), null, 'fast food is not counted as a restaurant');
+  assert.equal(C.categorise({ amenity: 'fast_food' }), 'restaurant', 'fast food counts as a restaurant');
   assert.equal(C.groceryBrand({ name: 'Tesco Express' }), 'Tesco');
   assert.equal(C.groceryBrand({ brand: 'Dunnes' }), 'Dunnes Stores');
   assert.equal(C.groceryBrand({ name: 'EUROSPAR Stillorgan' }), 'Eurospar');

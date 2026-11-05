@@ -49,7 +49,7 @@ Open http://127.0.0.1:3000. Signed-out visitors are sent to `/login`. After sign
   - The address is located with OpenStreetMap Nominatim. An Eircode written in the address is found and tried first, and the match confidence (high/medium/low) is recorded.
   - Within 2 km it finds, in three groups:
     - **Education:** primary and secondary schools, plus colleges and universities. Schools come from the Department of Education lists when imported (see below); otherwise from OpenStreetMap, split by level as well as tags and names allow, with an "Other schools" group.
-    - **Shops and food:** grocery stores (Tesco, Lidl, Aldi, SuperValu, Centra, Dunnes and others, recognised by brand), coffee shops, and restaurants (not fast food).
+    - **Shops and food:** grocery stores (Tesco, Lidl, Aldi, SuperValu, Centra, Dunnes and others, recognised by brand), coffee shops, and restaurants (including fast food).
     - **Activity and community:** gyms, playgrounds, parks and community centres. Unnamed playgrounds and parks, common in OpenStreetMap, are kept as "Unnamed playground" or "Unnamed park"; playgrounds are summarised as a count plus the nearest. Parks and playgrounds are measured to the nearest edge of their outline.
   - Duplicates are merged, **walking distances** come from Valhalla (straight-line if unavailable), and the nearest 5 per category are kept.
   - Saved on the listing as `neighbourhood_data` (JSON), `neighbourhood_summary` (template text, no AI yet) and `neighbourhood_generated_at`. The page shows the summary, each category with links to OpenStreetMap, and a Regenerate button.
@@ -65,10 +65,10 @@ cd server
 npm run import-schools -- --level primary primary.csv --level post-primary post-primary.csv
 ```
 
-- Columns are matched by name, not position, and title rows above the table are skipped. It needs a roll number, a school name, and coordinates, either latitude/longitude or ITM easting/northing (converted automatically). Address, county, Eircode, ethos, gender, DEIS and enrolment are used when present.
+- Columns are matched by name, not position, and title rows above the table are skipped. It needs a roll number, a school name, and coordinates, either latitude/longitude or ITM easting/northing (converted automatically). Address, county and Eircode are kept when present. Nothing else is stored (no ethos, gender, DEIS or pupil numbers).
 - If a needed column is missing, the import stops and prints the headers it found. A file with Eircodes but no coordinates can't be imported without a geocoder that resolves Eircodes.
 - Special schools are skipped (by the type column, or by name); `--include-special` keeps them. `--dry-run` checks a file without writing. Each `--level` replaces that level's schools.
-- Restart the server afterwards: profiles are rebuilt with the official lists, and again whenever a newer list is imported. The page and summary credit the Department of Education.
+- Restart the server afterwards: profiles are rebuilt with the official lists, and again whenever a newer list is imported. The page doesn't show a separate credit for the school lists.
 - **Calendar** (`/calendar`): posts you schedule in Listing Studio (step 5, **Add to schedule**) are saved to your account and appear here.
   - Month, week and day views, with Today and previous/next buttons. The view you pick is remembered.
   - Each post shows its time, Property ID and address. Posts that are past their time and not marked as posted are flagged in red.

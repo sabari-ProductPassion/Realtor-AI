@@ -6,7 +6,7 @@ const { CATEGORIES, ALL } = require('./categories');
 const { templateSummary } = require('./summary-template');
 const { validateSummary } = require('./validate');
 
-const VERSION = 2; // bump when the output changes, so unchanged addresses are rebuilt once
+const VERSION = 3; // bump when the output changes, so unchanged addresses are rebuilt once
 const PRESELECT = 15; // per category, by straight line, before asking for walking distances
 
 class NotFoundError extends Error { constructor(m) { super(m); this.permanent = true; } }
@@ -56,8 +56,7 @@ async function buildProfile({ address, geocoder, places, router, schools, radius
         distance_m: walking ? p.walking_m : p.straight_m, distance_type: walking ? 'walking' : 'straight_line',
         ...(walking && p.walking_time_s != null ? { walking_time_s: p.walking_time_s } : {}),
         straight_m: p.straight_m, lat: p.lat, lon: p.lon, source: p.source,
-        ...(p.unnamed ? { unnamed: true } : {}), ...(CATEGORIES[key].area && p.bounds ? { measured_to: 'edge' } : {}),
-        ...(p.details ? { details: p.details } : {})
+        ...(p.unnamed ? { unnamed: true } : {}), ...(CATEGORIES[key].area && p.bounds ? { measured_to: 'edge' } : {})
       };
     });
     const top = nearest(mine, limit);

@@ -73,7 +73,7 @@ test('overpass: query searches 2 km for every category and asks for bounding box
   const q = O.buildQuery(53.29, -6.19, 2000);
   assert.match(q, /\[out:json\]/);
   assert.match(q, /around:2000,53\.290000,-6\.190000/);
-  for (const v of ['school', 'college', 'university', 'cafe', 'restaurant', 'community_centre', 'gym']) assert.match(q, new RegExp(`"amenity"~"[^"]*\\b${v}\\b`));
+  for (const v of ['school', 'college', 'university', 'cafe', 'restaurant', 'fast_food', 'community_centre', 'gym']) assert.match(q, new RegExp(`"amenity"~"[^"]*\\b${v}\\b`));
   assert.match(q, /supermarket\|convenience/);
   assert.match(q, /"leisure"~"\^\(fitness_centre\|playground\|park\)\$"/);
   assert.match(q, /out tags bb;/);
