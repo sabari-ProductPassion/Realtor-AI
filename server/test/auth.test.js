@@ -101,7 +101,13 @@ test('app pages require a session; login page redirects once logged in', async (
   assert.equal((await get('/listings', c)).headers.get('x-frame-options'), 'DENY', 'other pages stay unframeable');
   const studio = await get('/studio', c);
   assert.equal(studio.status, 200);
-  assert.match(await studio.text(), /<title>Listing Studio<\/title>/);
+  const html = await studio.text();
+  assert.match(html, /<title>Listing Studio<\/title>/);
+  for (const src of html.match(/<script src="(?!https?:)[^"]+"/g).map(m => m.slice(13, -1))) { // the studio's own scripts load from /studio
+    const js = await get(new URL(src, 'http://x/studio').pathname, c);
+    assert.equal(js.status, 200, src);
+    assert.match(js.headers.get('content-type'), /^text\/javascript/, src);
+  }
   const lp = await get('/login', c);
   assert.equal(lp.status, 302);
   assert.equal(lp.headers.get('location'), '/listings');

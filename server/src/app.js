@@ -12,6 +12,10 @@ const crypto = require('node:crypto');
 const { createMailer } = require('./mail');
 const D = require('./digest');
 const { createNeighbourhoodService } = require('./neighbourhood/jobs');
+const { createPublishStore } = require('./publish/store');
+const { createPublishingService } = require('./publish/service');
+const { createPublishWorker } = require('./publish/worker');
+const { createDryRunAdapter } = require('./publish/adapters/dry-run');
 const { createDoeSchools } = require('./neighbourhood/providers/doe-schools');
 const { createRenderer } = require('./render/renderer');
 const { createLocalStorage, isKey: isMediaKey } = require('./render/storage');
@@ -65,6 +69,14 @@ function createApp(opts = {}) {
   const renderer = opts.renderer || createRenderer();
   const storage = opts.storage || createLocalStorage({ dir: opts.mediaDir || path.join(__dirname, '..', 'data', 'media'), publicBaseUrl: opts.publicBaseUrl || '' });
   const media = createMediaService({ db, renderer, storage });
+  // Publishing: post groups and per-platform jobs. Adapters default to dry-run (writes the pack to data/outbox).
+  const pubOpts = opts.publishing || {};
+  const pubStore = createPublishStore(db.raw);
+  const outboxDir = opts.outboxDir || path.join(__dirname, '..', 'data', 'outbox');
+  const adapters = { ...Object.fromEntries(['instagram', 'facebook', 'tiktok'].map(p => [p, createDryRunAdapter(p, { outboxDir, storage })])), ...(pubOpts.adapters || {}) };
+  const publishing = createPublishingService({ store: pubStore, media, now: pubOpts.now, guardrails: pubOpts.guardrails || null });
+  const worker = createPublishWorker({ store: pubStore, adapters, now: pubOpts.now, guard: pubOpts.guard, backoff: pubOpts.backoff, log: pubOpts.log });
+  if (pubOpts.autoStart !== false) worker.start();
 
   db.purgeExpired();
   const purgeTimer = setInterval(() => db.purgeExpired(), 60 * 60 * 1000);
@@ -429,6 +441,43 @@ function createApp(opts = {}) {
     }
   }
 
+  /* Post groups ("Schedule listing"): create, edit, preview, approve, cancel; per-platform job retry. */
+  async function pub(res, fn) {
+    try { json(res, 200, await fn()); }
+    catch (e) {
+      if (!e.status) { console.error('publishing:', e); return json(res, 503, { error: e.message || 'Could not prepare the posts.' }); }
+      json(res, e.status, { error: e.message, ...(e.reasons ? { reasons: e.reasons } : {}), ...(e.fields ? { fields: e.fields } : {}) });
+    }
+  }
+  const PUB_ROUTES = [
+    [['GET', 'POST'], /^\/api\/listings\/(\d{1,12})\/post-groups$/, async (req, res, u, p) => {
+      if (!db.getListing(+p[1], u.id)) return json(res, 404, { error: 'Listing not found.' });
+      if (req.method === 'GET') return json(res, 200, { groups: publishing.forListing(u.id, +p[1]) });
+      const body = await readJson(req);
+      return pub(res, async () => ({ group: publishing.create(u.id, +p[1], body) }));
+    }],
+    [['GET'], /^\/api\/post-groups$/, (req, res, u, p, url) => {
+      const from = Number(url.searchParams.get('from')), to = Number(url.searchParams.get('to'));
+      if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from || to - from > 100 * 86400e3) return json(res, 400, { error: 'Give a from/to range of up to 100 days.' });
+      json(res, 200, { groups: publishing.inRange(u.id, from, to) });
+    }],
+    [['GET', 'PATCH'], /^\/api\/post-groups\/(\d{1,12})$/, async (req, res, u, p) => {
+      if (req.method === 'GET') return pub(res, async () => ({ group: publishing.get(u.id, +p[1]) }));
+      const body = await readJson(req);
+      return pub(res, async () => ({ group: publishing.update(u.id, +p[1], body) }));
+    }],
+    [['GET'], /^\/api\/post-groups\/(\d{1,12})\/audit$/, (req, res, u, p) => pub(res, async () => ({ audit: publishing.audit(u.id, +p[1]) }))],
+    [['POST'], /^\/api\/post-groups\/(\d{1,12})\/(preview|approve|cancel)$/, async (req, res, u, p) => {
+      await readJson(req);
+      return pub(res, async () => ({ group: await publishing[p[2]](u.id, +p[1]) }));
+    }],
+    [['POST'], /^\/api\/post-jobs\/(\d{1,12})\/(retry|mark-published)$/, async (req, res, u, p) => {
+      const body = await readJson(req);
+      return pub(res, async () => ({ job: p[2] === 'retry' ? publishing.retry(u.id, +p[1], { confirmNotPosted: body.confirm_not_posted === true })
+        : publishing.markPublished(u.id, +p[1], { externalId: typeof body.external_id === 'string' ? body.external_id.slice(0, 200) : null }) }));
+    }]
+  ];
+
   /* [method list, pattern, handler(req, res, user, params, url)] for signed-in routes. */
   const AUTHED = [
     [['GET', 'PATCH'], /^\/api\/me$/, async (req, res, u) => {
@@ -448,6 +497,7 @@ function createApp(opts = {}) {
     [['GET', 'POST'], /^\/api\/listings\/(\d{1,12})\/enquiries$/, (req, res, u, p) => enquiriesRoute(req, res, u, +p[1])],
     [['POST'], /^\/api\/listings\/(\d{1,12})\/enquiries\/email$/, (req, res, u, p) => emailEnquiries(req, res, u, +p[1])],
     [['POST'], /^\/api\/listings\/(\d{1,12})\/render$/, (req, res, u, p) => renderRoute(req, res, u, +p[1])],
+    ...PUB_ROUTES,
     [['GET', 'POST'], /^\/api\/listings\/(\d{1,12})\/neighbourhood$/, (req, res, u, p) => neighbourhoodRoute(req, res, u, +p[1])],
     [['POST', 'DELETE'], /^\/api\/listings\/(\d{1,12})\/enquiry-link$/, (req, res, u, p) => enquiryLinkRoute(req, res, u, +p[1])],
     [['PATCH', 'DELETE'], /^\/api\/enquiries\/(\d{1,12})$/, (req, res, u, p) => enquiryRoute(req, res, u, +p[1])],
@@ -513,6 +563,10 @@ function createApp(opts = {}) {
         'Content-Security-Policy': "default-src 'none'; sandbox" });
       return res.end(m === 'HEAD' ? undefined : buf);
     }
+    // The studio's shared drawing code (index.html loads them relative to /studio).
+    if (p === '/formats.js' || p === '/render-core.js') {
+      return sendFile(res, path.join(path.dirname(studioPath), p.slice(1)), 'text/javascript; charset=utf-8', { 'Cache-Control': 'no-cache' });
+    }
     if (p === '/studio') {
       if (!currentUser(req)) return redirect(res, '/login');
       // The property page embeds the studio's slide preview, so allow framing by this site only.
@@ -542,8 +596,9 @@ function createApp(opts = {}) {
       json(res, status, { error: status === 500 ? 'Something went wrong. Try again.' : err.message }, err.close ? { Connection: 'close' } : {});
     });
   });
-  server.on('close', () => { clearInterval(purgeTimer); if (nb) nb.stop(); renderer.close().catch(() => {}); db.close(); });
+  server.on('close', () => { clearInterval(purgeTimer); if (nb) nb.stop(); worker.stop(); renderer.close().catch(() => {}); db.close(); });
   server.media = media; server.storage = storage; // exposed for tests and the publishing worker
+  server.publishing = { service: publishing, worker, store: pubStore, adapters, outboxDir };
   server.neighbourhood = nb; // exposed for tests (tick, recoverAndBackfill)
   return server;
 }

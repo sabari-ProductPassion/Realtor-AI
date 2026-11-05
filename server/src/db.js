@@ -107,6 +107,54 @@ function openDb(dbPath) {
     ['description', "TEXT NOT NULL DEFAULT ''"], ['enquiry_token', 'TEXT']]);
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS listings_enquiry_token ON listings(enquiry_token)');
   db.exec('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)'); // server-wide values (e.g. media salt)
+  /* Schedule once, publish everywhere: a post group (one "Schedule listing") with one job per platform. */
+  db.exec(`CREATE TABLE IF NOT EXISTS post_groups (
+      id            INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      listing_id    INTEGER NOT NULL REFERENCES listings(id) ON DELETE CASCADE,
+      trigger       TEXT NOT NULL DEFAULT 'manual',          -- manual | status_change
+      listing_status TEXT,
+      template      INTEGER NOT NULL DEFAULT 0,
+      scheduled_at  INTEGER,
+      state         TEXT NOT NULL DEFAULT 'awaiting_approval', -- awaiting_approval | approved | cancelled
+      snapshot      TEXT,                                     -- facts as approved (JSON)
+      snapshot_hash TEXT,
+      approved_by   INTEGER,
+      approved_at   INTEGER,
+      created_at    INTEGER NOT NULL,
+      updated_at    INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS post_groups_listing ON post_groups(user_id, listing_id);
+    CREATE TABLE IF NOT EXISTS post_jobs (
+      id              INTEGER PRIMARY KEY AUTOINCREMENT,
+      group_id        INTEGER NOT NULL REFERENCES post_groups(id) ON DELETE CASCADE,
+      user_id         INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      platform        TEXT NOT NULL,                          -- instagram | facebook | tiktok
+      offset_min      INTEGER NOT NULL DEFAULT 0,
+      scheduled_at    INTEGER,
+      caption         TEXT NOT NULL DEFAULT '',
+      status          TEXT NOT NULL DEFAULT 'draft',          -- draft | scheduled | publishing | scheduled_on_platform | published | failed | needs_check | blocked | cancelled
+      attempts        INTEGER NOT NULL DEFAULT 0,
+      next_attempt_at INTEGER,
+      external_id     TEXT,
+      external_state  TEXT NOT NULL DEFAULT '{}',             -- adapter progress (e.g. Instagram container ids)
+      media           TEXT,                                   -- rendered set (JSON)
+      error           TEXT,
+      published_at    INTEGER,
+      updated_at      INTEGER NOT NULL,
+      UNIQUE (group_id, platform)
+    );
+    CREATE INDEX IF NOT EXISTS post_jobs_due ON post_jobs(status, next_attempt_at);
+    CREATE TABLE IF NOT EXISTS audit_log (
+      id        INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id   INTEGER,
+      entity    TEXT NOT NULL,
+      entity_id INTEGER,
+      action    TEXT NOT NULL,
+      details   TEXT NOT NULL DEFAULT '{}',
+      at        INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS audit_entity ON audit_log(entity, entity_id);`);
   /* Neighbourhood profile (generated, never user-editable) and its job state. */
   addCols('listings', [['neighbourhood_data', 'TEXT'], ['neighbourhood_summary', 'TEXT'], ['neighbourhood_generated_at', 'INTEGER']]);
   db.exec(`CREATE TABLE IF NOT EXISTS neighbourhood_jobs (
@@ -407,6 +455,9 @@ function openDb(dbPath) {
     nbClearProfile(listingId, userId) {
       db.prepare('UPDATE listings SET neighbourhood_data = NULL, neighbourhood_summary = NULL, neighbourhood_generated_at = NULL WHERE id = ? AND user_id = ?').run(listingId, userId);
     },
+
+    /* ---------- post groups, jobs, audit ---------- */
+    raw: db, // for the publishing module's queries (see src/publish/store.js)
     close: () => db.close()
   };
 }

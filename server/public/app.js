@@ -648,11 +648,24 @@
   }
 
   async function loadPosts() {
-    try { cal.posts = (await api('GET', '/api/posts')).posts; cal.loaded = true; }
+    try {
+      const [from, to] = calRange();
+      const [p, g] = await Promise.all([api('GET', '/api/posts'), api('GET', `/api/post-groups?from=${+addDays(from, -7)}&to=${+addDays(to, 7)}`).catch(() => ({ groups: [] }))]);
+      cal.posts = p.posts.concat(g.groups.map(groupEvent)); cal.loaded = true;
+    }
     catch (err) { toast(err.message); }
     renderCal();
   }
 
+  /* A post group shows as one calendar entry with a mark per platform; clicking it opens the property page. */
+  function groupEvent(g) {
+    const l = { ...byId(g.listing_id), ...(g.property_id ? { property_id: g.property_id, address: g.address } : {}) };
+    const jobs = g.jobs.filter(j => j.status !== 'cancelled');
+    const done = jobs.length && jobs.every(j => j.status === 'published');
+    return { id: 'g' + g.id, group: g, listing_id: g.listing_id, property_id: l.property_id, address: l.address || '', scheduled_at: g.scheduled_at,
+      status: done ? 'posted' : 'scheduled', has_image: false, jobs };
+  }
+  const PLAT_SHORT = { instagram: 'IG', facebook: 'FB', tiktok: 'TT' };
   function evButton(p, kind) {
     const b = document.createElement('button'); b.type = 'button';
     const st = postState(p), when = new Date(p.scheduled_at);
@@ -672,6 +685,15 @@
         b.append(im);
       }
       b.append(txt);
+    }
+    if (p.group) {
+      b.classList.add('ev-group');
+      const marks = span('marks', '');
+      p.jobs.forEach(j => { const m = span('pm st-' + j.status, PLAT_SHORT[j.platform]); m.title = `${j.platform}: ${j.status.replace(/_/g, ' ')}`; marks.append(m); });
+      b.prepend(marks);
+      b.setAttribute('aria-label', b.getAttribute('aria-label') + ', ' + p.jobs.map(j => `${j.platform} ${j.status.replace(/_/g, ' ')}`).join(', '));
+      b.onclick = e => { e.stopPropagation(); navigate(`/listings/${p.listing_id}`); };
+      return b;
     }
     b.onclick = e => { e.stopPropagation(); openPop(p.id, b); };
     return b;
@@ -855,7 +877,7 @@
   };
 
   /* ---------- property page (/listings/:id) ---------- */
-  const pp = { id: null, listing: null, posts: [], enquiries: [], selected: new Set(), filter: 'all', mail: null, editingSeller: false, nb: null, nbTimer: null };
+  const pp = { id: null, listing: null, posts: [], enquiries: [], selected: new Set(), filter: 'all', mail: null, editingSeller: false, nb: null, nbTimer: null, groups: [], sched: null };
   const SOURCE_LABEL = { enquiry_form: 'Enquiry form', instagram: 'Instagram', website: 'Website', daft: 'Daft.ie', myhome: 'MyHome.ie',
     phone: 'Phone call', walk_in: 'Walk-in', referral: 'Referral', other: 'Other' };
   const STATUS_LABEL = { new: 'New', contacted: 'Contacted', viewing_booked: 'Viewing booked', closed: 'Closed' };
@@ -895,7 +917,9 @@
       const [l, p, e, m, n] = await Promise.all([api('GET', `/api/listings/${id}`), api('GET', `/api/posts?listing_id=${id}`),
         api('GET', `/api/listings/${id}/enquiries`), pp.mail ? { configured: pp.mail.configured, from: pp.mail.from } : api('GET', '/api/mail'),
         api('GET', `/api/listings/${id}/neighbourhood`).catch(() => null)]);
+      const g = await api('GET', `/api/listings/${id}/post-groups`).catch(() => ({ groups: [] }));
       if (pp.id !== id) return; // navigated away meanwhile
+      pp.groups = g.groups; pp.sched = null;
       pp.listing = l.listing; pp.posts = p.posts; pp.enquiries = e.enquiries; pp.mail = m; pp.nb = n;
       const known = byId(id); if (known) Object.assign(known, l.listing); else listings.push(l.listing);
       renderProperty();
@@ -921,7 +945,7 @@
     const l = cur();
     document.title = `${l.property_id} · Realtor AI`;
     $('ppCrumb').textContent = l.property_id;
-    const main = h('div', { class: 'pp-main' }, headerCard(l), carouselCard(), neighbourhoodCard(), insightsCard(), enquiriesCard());
+    const main = h('div', { class: 'pp-main' }, headerCard(l), carouselCard(), socialCard(), neighbourhoodCard(), insightsCard(), enquiriesCard());
     const side = h('aside', { class: 'pp-side', 'aria-label': 'Seller and listing details' }, sellerCard(l), linkCard(l), factsCard(l));
     $('ppBody').replaceChildren(h('div', { id: 'ppGallery' }), h('div', { class: 'pp' }, main, side));
     renderGalleryHero();
@@ -1011,6 +1035,146 @@
     const old = $('carCard'); if (!old || !pp.id || !cur()) return;
     if (old.dataset.key === carouselState().key) return;
     old.replaceWith(carouselCard());
+  }
+
+  /* ---------- Social posts: "Schedule listing" → one post group, one job per platform, approval, then the worker publishes ---------- */
+  const PLATS = [['instagram', 'Instagram', 2200], ['facebook', 'Facebook', 63206], ['tiktok', 'TikTok', 4000]];
+  const PLAT_NAME = Object.fromEntries(PLATS.map(([k, n]) => [k, n]));
+  const JOB_LABEL = { draft: 'Awaiting approval', scheduled: 'Scheduled', publishing: 'Publishing…', scheduled_on_platform: 'Scheduled on platform',
+    published: 'Published', failed: 'Failed', needs_check: 'Check the platform', blocked: 'Blocked', cancelled: 'Cancelled' };
+  const GROUP_LABEL = { awaiting_approval: 'Awaiting approval', approved: 'Approved', cancelled: 'Cancelled' };
+  const pad2 = n => String(n).padStart(2, '0');
+  const localInput = t => { const d = new Date(t); return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`; };
+  const whenText = t => t == null ? 'No time yet' : fmt(new Date(t), { weekday: 'short', day: 'numeric', month: 'short' }) + ' at ' + timeOf(new Date(t));
+
+  function socialCard() {
+    const groups = pp.groups || [];
+    const card = h('section', { class: 'card', id: 'socCard', 'aria-labelledby': 'socH' },
+      h('h2', { id: 'socH', text: 'Social posts' }),
+      h('p', { class: 'sub', text: 'Schedule once: Instagram (4:5), Facebook (1:1) and TikTok (9:16) are rendered from this listing and published automatically after you approve the previews.' }));
+    if (pp.sched) card.append(scheduleForm(pp.sched));
+    else card.append(h('div', { class: 'side-acts' }, h('button', { class: 'btn primary', type: 'button', onclick: () => openSchedule(null) }, svg(ICON_POST), 'Schedule listing')));
+    const live = groups.filter(g => g.state !== 'cancelled'), old = groups.filter(g => g.state === 'cancelled');
+    live.forEach(g => card.append(groupBox(g)));
+    if (old.length) card.append(h('p', { class: 'soc-old', text: `${old.length} cancelled post group${old.length === 1 ? '' : 's'} not shown.` }));
+    return card;
+  }
+  function rerenderSocial() { const old = $('socCard'); if (old) old.replaceWith(socialCard()); }
+  function setGroup(g) {
+    const i = (pp.groups || []).findIndex(x => x.id === g.id);
+    if (i < 0) pp.groups = [g, ...(pp.groups || [])]; else pp.groups[i] = g;
+  }
+
+  function openSchedule(g) {
+    const t = g && g.scheduled_at != null ? g.scheduled_at : (() => { const d = new Date(Date.now() + DAY); d.setHours(18, 0, 0, 0); return +d; })();
+    const jobs = {};
+    for (const [k] of PLATS) {
+      const j = g && g.jobs.find(x => x.platform === k && x.status !== 'cancelled');
+      jobs[k] = { on: g ? !!j : true, offset_min: j ? j.offset_min : 0, caption: j ? j.caption : null };
+    }
+    pp.sched = { groupId: g ? g.id : null, at: localInput(t), template: g ? g.template : 0, jobs };
+    rerenderSocial();
+    const f = $('socCard').querySelector('input[type=datetime-local]'); if (f) f.focus();
+  }
+
+  function scheduleForm(st) {
+    const err = h('p', { class: 'soc-err', role: 'alert', hidden: true });
+    const at = h('input', { type: 'datetime-local', value: st.at, required: true, oninput: e => { st.at = e.target.value; } });
+    const tpl = h('select', { onchange: e => { st.template = +e.target.value; } },
+      ['Overlay', 'Split card', 'Open house', 'Editorial', 'Side band'].map((n, i) => h('option', { value: i, text: n })));
+    tpl.value = String(st.template);
+    const rows = PLATS.map(([k, name, max]) => {
+      const j = st.jobs[k];
+      const count = h('span', { class: 'soc-count' });
+      const cap = h('textarea', { rows: 4, maxlength: max, 'aria-label': `${name} caption`, placeholder: st.groupId ? '' : 'Leave empty to use a caption written from the listing facts' });
+      cap.value = j.caption || '';
+      const upd = () => { j.caption = cap.value || null; count.textContent = `${cap.value.length} / ${max}`; count.classList.toggle('over', cap.value.length > max); };
+      cap.addEventListener('input', upd); upd();
+      const on = h('input', { type: 'checkbox', checked: j.on, disabled: !!st.groupId && !j.on, onchange: e => { j.on = e.target.checked; body.hidden = !j.on; } });
+      const off = h('input', { type: 'number', step: 5, min: -10080, max: 10080, value: j.offset_min, 'aria-label': `${name} offset in minutes`, oninput: e => { j.offset_min = e.target.value; } });
+      const body = h('div', { class: 'soc-pbody', hidden: !j.on }, h('label', { class: 'soc-off' }, 'Offset ', off, ' min'), cap, count);
+      return h('fieldset', { class: 'soc-plat' }, h('legend', {}, h('label', {}, on, ' ' + name)), body);
+    });
+    const save = async () => {
+      err.hidden = true;
+      const when = st.at ? new Date(st.at) : null;
+      if (!when || isNaN(when)) { err.textContent = 'Choose a date and time.'; err.hidden = false; return; }
+      const platforms = PLATS.map(([k]) => k).filter(k => st.jobs[k].on);
+      const jobs = {};
+      for (const k of platforms) {
+        const o = Number(st.jobs[k].offset_min);
+        jobs[k] = { offset_min: Number.isFinite(o) ? Math.round(o) : 0 };
+        if (st.jobs[k].caption) jobs[k].caption = st.jobs[k].caption;
+      }
+      const body = { scheduled_at: when.toISOString(), template: st.template, platforms, jobs };
+      try {
+        const { group } = st.groupId ? await api('PATCH', `/api/post-groups/${st.groupId}`, body) : await api('POST', `/api/listings/${pp.id}/post-groups`, body);
+        setGroup(group); pp.sched = null; rerenderSocial();
+        toast('Saved. Preview the posts, then approve them.');
+        previewGroup(group.id);
+      } catch (e) { err.textContent = e.message; err.hidden = false; }
+    };
+    return h('div', { class: 'soc-form' },
+      h('div', { class: 'soc-row' }, h('label', {}, 'Publish at ', at), h('label', {}, 'Design ', tpl)),
+      h('p', { class: 'soc-hint', text: 'Each platform posts at this time plus its offset. Captions start from the listing facts; edit them per platform.' }),
+      rows, err,
+      h('div', { class: 'side-acts' },
+        h('button', { class: 'btn primary', type: 'button', onclick: save, text: st.groupId ? 'Save changes' : 'Create posts' }),
+        h('button', { class: 'btn', type: 'button', onclick: () => { pp.sched = null; rerenderSocial(); }, text: 'Cancel' })));
+  }
+
+  async function groupAction(g, action, okMsg) {
+    try { const { group } = await api('POST', `/api/post-groups/${g.id}/${action}`, {}); setGroup(group); rerenderSocial(); if (okMsg) toast(okMsg); return group; }
+    catch (e) { toast(e.message); return null; }
+  }
+  async function previewGroup(id) {
+    const box = document.querySelector(`.soc-group[data-id="${id}"] .soc-prev`);
+    if (box) box.replaceChildren(h('p', { class: 'loading', text: 'Rendering previews…' }));
+    const g = (pp.groups || []).find(x => x.id === id); if (g) await groupAction(g, 'preview');
+  }
+  async function jobAction(j, action, body, okMsg) {
+    try {
+      await api('POST', `/api/post-jobs/${j.id}/${action}`, body || {});
+      const { groups } = await api('GET', `/api/listings/${pp.id}/post-groups`); pp.groups = groups; rerenderSocial(); toast(okMsg);
+    } catch (e) { toast(e.message); }
+  }
+
+  function groupBox(g) {
+    const active = g.jobs.filter(j => j.status !== 'cancelled');
+    const chips = h('div', { class: 'soc-chips' }, active.map(j => {
+      const chip = h('span', { class: 'soc-chip st-' + j.status, title: j.error || '' }, h('b', { text: PLAT_NAME[j.platform] }), ' ' + JOB_LABEL[j.status],
+        j.status === 'published' && j.published_at ? ' · ' + whenText(j.published_at) : j.scheduled_at != null && ['draft', 'scheduled'].includes(j.status) ? ' · ' + whenText(j.scheduled_at) : '');
+      const acts = [];
+      if (j.status === 'failed' || j.status === 'blocked') acts.push(h('button', { class: 'btn sm', type: 'button', text: 'Retry', onclick: () => jobAction(j, 'retry', {}, 'Retrying') }));
+      if (j.status === 'needs_check') acts.push(
+        h('button', { class: 'btn sm', type: 'button', text: 'It was posted', onclick: () => jobAction(j, 'mark-published', {}, 'Marked as published') }),
+        h('button', { class: 'btn sm', type: 'button', text: 'Not posted: retry', onclick: () => askConfirm(`Retry ${PLAT_NAME[j.platform]}?`, `Check ${PLAT_NAME[j.platform]} first. Retry only if the post is not there, or it will be posted twice.`, () => jobAction(j, 'retry', { confirm_not_posted: true }, 'Retrying')) }));
+      return h('div', { class: 'soc-job' }, chip, j.error && !['published'].includes(j.status) ? h('small', { class: 'soc-jerr', text: j.error }) : null, acts);
+    }));
+    const prev = h('div', { class: 'soc-prev' });
+    if (active.some(j => j.media)) {
+      prev.append(...active.filter(j => j.media).map(j => h('figure', { class: 'soc-pv ' + j.platform },
+        h('figcaption', {}, h('b', { text: PLAT_NAME[j.platform] }), ` ${j.media.slides[0].width}×${j.media.slides[0].height} · ${j.media.slides.length} slides`),
+        h('div', { class: 'soc-strip' }, j.media.slides.map(s => h('a', { href: s.src, target: '_blank', rel: 'noopener' },
+          h('img', { src: s.src, alt: `${PLAT_NAME[j.platform]} slide ${s.index + 1}: ${s.kind}`, loading: 'lazy' })))),
+        h('details', {}, h('summary', { text: 'Caption' }), h('pre', { class: 'soc-cap', text: j.caption })))));
+    }
+    const acts = h('div', { class: 'side-acts' });
+    const editable = g.state !== 'cancelled' && active.every(j => ['draft', 'scheduled', 'blocked'].includes(j.status) && !j.external_id);
+    if (g.state === 'awaiting_approval') {
+      acts.append(h('button', { class: 'btn', type: 'button', text: active.some(j => j.media) ? 'Refresh previews' : 'Show previews', onclick: () => previewGroup(g.id) }),
+        h('button', { class: 'btn primary', type: 'button', text: 'Approve and schedule', disabled: !active.every(j => j.media) || g.scheduled_at == null,
+          title: active.every(j => j.media) ? '' : 'Review the previews first',
+          onclick: () => groupAction(g, 'approve', 'Approved. The posts will be published at their scheduled times.') }));
+    }
+    if (editable) acts.append(h('button', { class: 'btn', type: 'button', text: 'Edit', onclick: () => openSchedule(g) }));
+    if (g.state !== 'cancelled' && active.some(j => !['published', 'scheduled_on_platform', 'publishing'].includes(j.status)))
+      acts.append(h('button', { class: 'btn', type: 'button', text: 'Cancel posts', onclick: () => askConfirm('Cancel these posts?', 'Posts that have not been published yet will not be published. Posts already published stay up.', () => groupAction(g, 'cancel', 'Posts cancelled')) }));
+    return h('div', { class: 'soc-group', 'data-id': g.id },
+      h('div', { class: 'soc-ghead' }, h('b', { text: whenText(g.scheduled_at) }),
+        h('span', { class: 'car-badge ' + (g.state === 'approved' ? 'ready' : 'notyet'), text: GROUP_LABEL[g.state] }),
+        g.trigger === 'status_change' && g.listing_status ? h('span', { class: 'chip', text: g.listing_status }) : null),
+      chips, prev, acts);
   }
 
   /* ---------- neighbourhood (generated in the background on the server) ---------- */
