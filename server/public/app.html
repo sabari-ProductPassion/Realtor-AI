@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Realtor AI</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700;800&display=swap">
+<link rel="stylesheet" href="/app.css">
+</head><body>
+<div class="shell">
+  <header class="topbar">
+    <button class="icon-btn menu-btn" id="menuBtn" type="button" aria-label="Open navigation" aria-controls="sidenav" aria-expanded="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+    </button>
+    <a class="logo" href="/listings"><span class="mark">RA</span><span>Realtor AI</span></a>
+    <button class="digest-btn" id="digestBtn" type="button" aria-haspopup="dialog" aria-controls="digestDialog">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 4.6L18.5 9l-4.7 1.6L12 15l-1.8-4.4L5.5 9l4.7-1.4zM18 15l.9 2.1L21 18l-2.1.9L18 21l-.9-2.1L15 18l2.1-.9z"/></svg>
+      <span>Daily digest</span></button>
+    <div class="profile">
+      <button class="profile-btn" id="profileBtn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="profileMenu">
+        <span class="avatar" id="topAvatar" aria-hidden="true"></span>
+        <span class="profile-name" id="topName"></span>
+        <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5"/></svg>
+      </button>
+      <div class="menu" id="profileMenu" role="menu" hidden>
+        <div class="menu-head">
+          <span class="avatar lg" id="menuAvatar" aria-hidden="true"></span>
+          <div class="menu-id"><b id="menuName"></b><span id="menuEmail"></span></div>
+        </div>
+        <button type="button" role="menuitem" id="profileEdit">Edit profile</button>
+        <button type="button" role="menuitem" id="avatarUpload">Upload profile photo</button>
+        <button type="button" role="menuitem" id="avatarRemove" hidden>Remove profile photo</button>
+        <hr>
+        <a role="menuitem" href="/logout">Log out</a>
+      </div>
+      <input type="file" id="avatarInput" accept="image/jpeg,image/png,image/webp" hidden>
+    </div>
+  </header>
+
+  <nav class="sidenav" id="sidenav" aria-label="Main">
+    <ul>
+      <li><a href="/listings" data-view="listings">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M3.5 9.5h17M9 9.5v10"/></svg>
+        Listings</a></li>
+      <li><a href="/calendar" data-view="calendar">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg>
+        Calendar</a></li>
+    </ul>
+  </nav>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <main class="main">
+   <section class="view" id="viewListings" hidden>
+    <div class="page-head">
+      <div>
+        <h1>Listings <span class="count" id="count"></span></h1>
+        <p class="sub">Properties you're preparing to sell. Click a cell to edit; changes save automatically.</p>
+      </div>
+      <div class="toolbar">
+        <label class="search"><span class="sr">Search listings</span>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></svg>
+          <input type="search" id="search" placeholder="Search" autocomplete="off">
+        </label>
+        <span class="save-state" id="saveState" aria-live="polite"></span>
+        <button class="btn primary" id="addBtn" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add listing</button>
+      </div>
+    </div>
+
+    <div class="grid-wrap" id="gridWrap">
+      <table class="grid" id="listingsGrid" role="grid" aria-label="Listings" aria-rowcount="0">
+        <thead><tr id="headRow"></tr></thead>
+        <tbody id="gridBody"></tbody>
+      </table>
+      <button class="add-row" id="addRow" type="button" hidden>+ Add listing</button>
+      <div class="empty" id="empty" hidden>
+        <h2>No listings yet</h2>
+        <p>Add the properties you're planning to sell. You can type details straight into the table.</p>
+        <div class="empty-acts">
+          <button class="btn primary" type="button" id="emptyAdd">Add your first listing</button>
+          <button class="btn" type="button" id="sampleAdd">Add 3 sample listings</button>
+        </div>
+      </div>
+      <p class="no-results" id="noResults" hidden>No listings match your search.</p>
+    </div>
+    <p class="loading" id="loading">Loading listings…</p>
+   </section>
+
+   <section class="view view-scroll" id="viewProperty" hidden>
+    <nav class="crumbs" aria-label="Breadcrumb"><a href="/listings" data-nav>Listings</a><span aria-hidden="true">/</span><span id="ppCrumb" aria-current="page"></span></nav>
+    <div id="ppBody"><p class="loading">Loading property…</p></div>
+   </section>
+
+   <section class="view" id="viewCalendar" hidden>
+    <div class="page-head">
+      <div>
+        <h1>Calendar</h1>
+        <p class="sub">Posts you've scheduled in Listing Studio. Click a post for details.</p>
+      </div>
+      <div class="toolbar cal-toolbar">
+        <button class="btn" type="button" id="calToday">Today</button>
+        <div class="cal-nav">
+          <button class="icon-btn" type="button" id="calPrev"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button>
+          <button class="icon-btn" type="button" id="calNext"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
+        </div>
+        <h2 class="cal-title" id="calTitle" aria-live="polite"></h2>
+        <div class="seg" role="group" aria-label="Calendar view">
+          <button type="button" data-mode="month" aria-pressed="true">Month</button>
+          <button type="button" data-mode="week" aria-pressed="false">Week</button>
+          <button type="button" data-mode="day" aria-pressed="false">Day</button>
+        </div>
+      </div>
+    </div>
+    <div class="cal-wrap" id="calWrap"></div>
+    <p class="cal-empty" id="calEmpty" hidden>No posts scheduled yet. Open a listing with <b>Make post</b>, then use <b>Caption &amp; schedule</b> in the studio to add one.</p>
+   </section>
+  </main>
+</div>
+
+<dialog class="modal" id="imgDialog" aria-labelledby="imgTitle">
+  <div class="modal-head">
+    <div><h2 id="imgTitle">Images</h2><p class="sub" id="imgSub"></p></div>
+    <button class="icon-btn" type="button" id="imgClose" aria-label="Close">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  </div>
+  <div class="drop" id="dropZone">
+    <p>Drag photos here, or</p>
+    <button class="btn primary" type="button" id="imgPick">Choose photos</button>
+    <input type="file" id="imgInput" accept="image/jpeg,image/png,image/webp" multiple hidden>
+    <p class="hint">JPEG, PNG or WebP. Up to 20 per listing. Large photos are resized to 1600 px.</p>
+  </div>
+  <p class="img-status" id="imgStatus" aria-live="polite"></p>
+  <ul class="gallery" id="gallery"></ul>
+  <div class="viewer" id="viewer" hidden>
+    <img id="viewerImg" alt="">
+    <button class="btn" type="button" id="viewerBack">Back to all photos</button>
+  </div>
+</dialog>
+
+<dialog class="modal small" id="confirmDialog" aria-labelledby="confirmTitle">
+  <h2 id="confirmTitle">Delete listing?</h2>
+  <p id="confirmText"></p>
+  <div class="modal-acts">
+    <button class="btn" type="button" id="confirmNo">Cancel</button>
+    <button class="btn danger" type="button" id="confirmYes">Delete</button>
+  </div>
+</dialog>
+
+<div class="pop" id="postPop" role="dialog" aria-modal="false" aria-labelledby="popAddr" hidden>
+  <button class="icon-btn pop-close" type="button" id="popClose" aria-label="Close">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  <div class="pop-img" id="popImg"></div>
+  <div class="pop-body">
+    <span class="pop-id" id="popId"></span>
+    <h3 id="popAddr"></h3>
+    <p class="pop-when" id="popWhen"></p>
+    <p class="pop-meta"><span class="status" id="popStatus"></span><span id="popHandle"></span></p>
+    <div class="pop-acts">
+      <button class="btn" type="button" id="popToggle"></button>
+      <a class="btn" id="popStudio" href="#">Open in studio</a>
+      <button class="btn danger-text" type="button" id="popDelete">Delete</button>
+    </div>
+  </div>
+</div>
+
+<dialog class="modal small" id="enqDialog" aria-labelledby="enqTitle">
+  <form id="enqForm" novalidate>
+    <h2 id="enqTitle">Add enquiry</h2>
+    <div class="form-grid">
+      <label>Name<input name="name" type="text" maxlength="120" autocomplete="off" required></label>
+      <label>Email<input name="email" type="email" maxlength="254" autocomplete="off"></label>
+      <label>Phone<input name="phone" type="tel" maxlength="40" autocomplete="off"></label>
+      <label>Source<select name="source">
+        <option value="instagram">Instagram</option><option value="website">Website</option><option value="daft">Daft.ie</option>
+        <option value="myhome">MyHome.ie</option><option value="phone">Phone call</option><option value="walk_in">Walk-in</option>
+        <option value="referral">Referral</option><option value="other">Other</option></select></label>
+      <label class="span2">Message<textarea name="message" rows="3" maxlength="2000"></textarea></label>
+    </div>
+    <p class="form-err" id="enqErr" role="alert"></p>
+    <div class="modal-acts">
+      <button class="btn" type="button" id="enqCancel">Cancel</button>
+      <button class="btn primary" type="submit">Add enquiry</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog class="modal" id="mailDialog" aria-labelledby="mailTitle">
+  <form id="mailForm" novalidate>
+    <div class="modal-head">
+      <div><h2 id="mailTitle">Email about a viewing</h2><p class="sub" id="mailSub"></p></div>
+      <button class="icon-btn" type="button" id="mailClose" aria-label="Close">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
+    <div class="mail-note" id="mailNote"></div>
+    <div class="rcpts" id="mailRcpts" aria-label="Recipients"></div>
+    <label class="fld">Subject<input name="subject" type="text" maxlength="200" required></label>
+    <label class="fld">Message<textarea name="body" rows="10" maxlength="10000" required></textarea></label>
+    <p class="hint">Each person gets their own email. <code>{first_name}</code>, <code>{address}</code> and <code>{agent_name}</code> are filled in for each recipient. Replies go to your account email.</p>
+    <p class="form-err" id="mailErr" role="alert"></p>
+    <div class="modal-acts">
+      <a class="btn" id="mailApp" href="#">Open in my email app</a>
+      <button class="btn primary" type="submit" id="mailSend">Send</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog class="drawer" id="digestDialog" aria-labelledby="digestTitle">
+  <div class="drawer-head">
+    <div><h2 id="digestTitle">Daily digest</h2><p class="sub" id="digestDate"></p></div>
+    <button class="icon-btn" type="button" id="digestClose" aria-label="Close">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  </div>
+  <div class="drawer-body" id="digestBody"></div>
+</dialog>
+
+<dialog class="modal small" id="profileDialog" aria-labelledby="profileTitle">
+  <form id="profileForm" novalidate>
+    <h2 id="profileTitle">Your profile</h2>
+    <p class="sub">Shown on the last slide of every listing's Instagram carousel.</p>
+    <div class="form-grid">
+      <label class="span2">Name<input name="name" type="text" maxlength="100" autocomplete="name" required></label>
+      <label>Phone<input name="phone" type="tel" maxlength="40" autocomplete="tel" placeholder="+353 87 555 0142"></label>
+      <label>Company<input name="company" type="text" maxlength="120" autocomplete="organization" placeholder="Agency name"></label>
+    </div>
+    <p class="form-err" id="profileErr" role="alert"></p>
+    <div class="modal-acts">
+      <button class="btn" type="button" id="profileCancel">Cancel</button>
+      <button class="btn primary" type="submit">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<div class="toast" id="toast" role="status" hidden></div>
+<script src="/app.js"></script>
+</body></html>
